@@ -48,6 +48,13 @@ import Testing
         try await window.runUntilIdle()
     }
 
+    /// Presses Approve or Reject and waits for it to finish. The write runs on a detached task, so `runUntilIdle` alone
+    /// returns before the model has applied the result; the last step is the proposals refresh, after the notice.
+    func resolve(_ id: String, notice word: String, in window: TestWindow, model: AppModel) async throws {
+        try window.click(window.element(identifier: id))
+        try await window.runUntil { model.notice?.text.contains(word) == true && model.proposals.isEmpty }
+    }
+
     func text(_ id: String, in window: TestWindow) throws -> String {
         try window.element(identifier: id).value ?? ""
     }
@@ -114,7 +121,7 @@ import Testing
         let (model, client, window) = try await fixture(proposals: [(proposal(), shellFlow())])
         model.openProposal(model.proposals[0])
         try await window.runUntilIdle()
-        try await press("studio.proposal.approve", in: window)
+        try await resolve("studio.proposal.approve", notice: "Approved", in: window, model: model)
         let approved = client.proposalBox.approved
         #expect(approved.count == 1 && approved[0].proposal.slug == "tidy")
         #expect(approved[0].url == client.catalog.library.appendingPathComponent("tidy-up.flow"))
@@ -130,7 +137,7 @@ import Testing
         try await window.runUntilIdle()
         model.draft?.edit("title") { flow in flow.nodes[1].title = "Edited step" }
         model.draft?.edit("name") { $0.name = "Tidy renamed" }
-        try await press("studio.proposal.approve", in: window)
+        try await resolve("studio.proposal.approve", notice: "Approved", in: window, model: model)
         let approved = try #require(client.proposalBox.approved.first)
         #expect(approved.flow.name == "Tidy renamed" && approved.flow.nodes[1].title == "Edited step")
         #expect(approved.url.lastPathComponent == "tidy-renamed.flow")
@@ -140,7 +147,7 @@ import Testing
         let (model, client, window) = try await fixture(proposals: [(proposal(), shellFlow())])
         model.openProposal(model.proposals[0])
         try await window.runUntilIdle()
-        try await press("studio.proposal.reject", in: window)
+        try await resolve("studio.proposal.reject", notice: "Rejected", in: window, model: model)
         #expect(client.proposalBox.rejected.map(\.slug) == ["tidy"])
         #expect(client.proposalBox.approved.isEmpty && client.files.saved.isEmpty)
         #expect(model.proposals.isEmpty)
