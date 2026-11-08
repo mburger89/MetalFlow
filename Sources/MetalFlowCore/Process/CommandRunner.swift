@@ -187,7 +187,7 @@ public actor ExecutableResolver {
 }
 
 /// Wraps a `Process` so it can be signalled from a cancellation handler.
-private final class ProcessBox: @unchecked Sendable {
+final class ProcessBox: @unchecked Sendable {
     let process = Process()
     private let started = OSAllocatedUnfairLock(initialState: false)
     private let terminated = OSAllocatedUnfairLock(initialState: false)
