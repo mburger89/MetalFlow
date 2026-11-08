@@ -40,6 +40,56 @@ public struct NodeTypeInfo: Sendable, Equatable {
     }
 }
 
+/// One way to write an enum-valued setting in a flow file, as the JSON the Swift type encodes and decodes.
+public struct EnumForm: Sendable, Equatable {
+    public var json: String
+    public var meaning: String
+    public init(_ json: String, _ meaning: String) { self.json = json; self.meaning = meaning }
+}
+
+/// The settings whose value is a Swift enum. A flow file spells each as a JSON object with one key (never a bare string):
+/// an enum case without values is `{"case":{}}`, and a case with a labelled value is `{"case":{"label":...}}`. The unlabelled
+/// value of `InputBinding.fixed` is `_0`. The forms listed here are the only source of the descriptions a model reads, and
+/// a test decodes every one into the real type, so the text cannot drift from the code.
+public enum EnumFieldDoc: CaseIterable, Sendable {
+    /// `flowInput` node, `source`.
+    case flowInputSource
+    /// `flowInput` node, `binding`.
+    case flowInputBinding
+    /// `repo` node, `mode`.
+    case repoMode
+    /// A value in a node's `inputs` map.
+    case nodeInput
+
+    public var forms: [EnumForm] {
+        switch self {
+        case .flowInputSource:
+            [EnumForm(#"{"text":{}}"#, "free text"),
+             EnumForm(#"{"githubIssue":{}}"#, "an issue number or URL that is looked up on GitHub")]
+        case .flowInputBinding:
+            [EnumForm(#"{"exposed":{}}"#, "asked at launch"),
+             EnumForm(#"{"exposed":{"default":"text"}}"#, "asked at launch, pre-filled with the default"),
+             EnumForm(#"{"fixed":{"_0":"text"}}"#, "the value is baked into the flow")]
+        case .repoMode:
+            [EnumForm(#"{"exposed":{}}"#, "asked at launch"),
+             EnumForm(#"{"exposed":{"default":"/abs/path"}}"#, "asked at launch, with a default repo path"),
+             EnumForm(#"{"fixed":{"path":"/abs/path"}}"#, "always this repo"),
+             EnumForm(#"{"thisRepo":{}}"#, "the repo the flow file is saved in; only valid for a flow saved inside a repo, so use exposed for a flow you propose")]
+        case .nodeInput:
+            [EnumForm(#"{"fixed":{"_0":"text"}}"#, "a literal value"),
+             EnumForm(#"{"exposed":{}}"#, "asked at launch"),
+             EnumForm(#"{"exposed":{"default":"text"}}"#, "asked at launch, pre-filled with the default")]
+        }
+    }
+
+    /// The forms as prose: `{"text":{}} (free text), or {"githubIssue":{}} (...)`.
+    public var formsText: String {
+        let items = forms.map { "\($0.json) (\($0.meaning))" }
+        guard items.count > 1 else { return items.joined() }
+        return items.dropLast().joined(separator: ", ") + ", or " + items[items.count - 1]
+    }
+}
+
 /// The node kinds a flow can hold, described for a model. `info(for:)` switches over every `NodeKind` case with no
 /// default, so adding a kind without describing it here does not compile.
 public enum NodeCatalog {
@@ -88,8 +138,8 @@ public enum NodeCatalog {
                 summary: "A value the person gives when the flow is launched, such as an issue number or a feature description. Its output is that value (for source githubIssue, the issue's title and body, fetched with gh). Wire it into the nodes that use it, or reference it by name in a prompt. It has no inputs. A flow may have any number of them.",
                 fields: [
                     NodeConfigField("name", "string", "The input's name, shown at launch and used by `mflow launch --set name=value`. Letters, digits and _ ; it may not be \"repo\"."),
-                    NodeConfigField("source", "string", "\"text\" for free text, or \"githubIssue\" for an issue number or URL that is looked up on GitHub."),
-                    NodeConfigField("binding", "object", required: false, defaultValue: "{\"exposed\":{}}", "Where the value comes from: {\"exposed\":{}} asks at launch ({\"exposed\":{\"default\":\"text\"}} pre-fills it), or {\"fixed\":{\"_0\":\"text\"}} bakes a value into the flow."),
+                    NodeConfigField("source", "object", "Where the value comes from; an object with one key, never a bare string: " + EnumFieldDoc.flowInputSource.formsText + "."),
+                    NodeConfigField("binding", "object", required: false, defaultValue: "{\"exposed\":{}}", "Where the value comes from; an object with one key: " + EnumFieldDoc.flowInputBinding.formsText + "."),
                 ],
                 example: node("issue", "Issue", .flowInput(FlowInputConfig(name: "issue", source: .githubIssue))))
         case .repo:
@@ -97,7 +147,7 @@ public enum NodeCatalog {
                 key: "repo", title: "Repo",
                 summary: "The git repository the run works in. Every flow needs exactly one. Its output is the repository path, available as {repo} when wired into a prompt or command. Runs happen in worktrees of this repo, never in its checkout. It has no inputs.",
                 fields: [
-                    NodeConfigField("mode", "object", "One of {\"exposed\":{}} (asked at launch; {\"exposed\":{\"default\":\"/abs/path\"}} gives a default), {\"fixed\":{\"path\":\"/abs/path\"}} (always this repo), or \"thisRepo\" written as {\"thisRepo\":{}} (the repo the flow file is saved in; only valid for a flow saved inside a repo, so use exposed for a flow you propose)."),
+                    NodeConfigField("mode", "object", "Which repository; an object with one key, never a bare string: " + EnumFieldDoc.repoMode.formsText + "."),
                 ],
                 example: node("repo", "Repo", .repo(RepoConfig(mode: .exposed(default: nil)))))
         case .prompt:
@@ -186,7 +236,7 @@ public enum NodeCatalog {
     }
 
     /// How a flow file is laid out, with the rules a model needs that are not per node.
-    public static let flowGuide = """
+    public static let flowGuide: String = """
     A flow is a directed acyclic graph of nodes joined by wires. Author it as JSON, the same JSON MetalFlow saves in a .flow file. \
     Either the whole file or just the flow object is accepted:
 
@@ -200,7 +250,7 @@ public enum NodeCatalog {
     A wire also orders execution when the target's text does not mention its name (the usual way to feed a Judge or a Pick).
     Placeholders: {name} in a Prompt's prompt, a Shell/Gate command or a Judge/Review prompt is replaced when the node runs. \
     Write {{ for a literal {. In an MCP Tool, placeholders go only inside string values of its arguments JSON. In a shell command each value is quoted as one shell word for you. Every placeholder needs exactly one source: \
-    a wire into it, or an entry in the node's `inputs` map ({"name":{"fixed":{"_0":"text"}}} for a literal, or {"name":{"exposed":{}}} to ask at launch). \
+    a wire into it, or an entry in the node's `inputs` map, whose values are objects with one key: \(EnumFieldDoc.nodeInput.formsText). \
     Both is an error, and neither is an error. Special placeholders: {candidates} in a Judge, {diff} in a Review. A Repo node wired in gives {repo}.
     Lanes: a Prompt with two or more candidates fans the flow out. Everything downstream of it runs once per lane until a Judge, Pick or Open PR. \
     Wiring from a lane node to a node outside the lanes (the Judge) gathers every lane's output. A flow has at most one fan-out, and a Judge needs one upstream.
