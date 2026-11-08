@@ -8,7 +8,8 @@ let diffLineLimit = 2000
 
 /// Splits a unified diff into one coloured chunk per hunk. Lines before the first `@@` (the file headers) form a
 /// leading chunk, all muted. `+` lines are green on a faint green, `-` lines red on a faint red, `@@` and the
-/// rest muted. At most 2000 input lines are shown; a last chunk then says how many were left out.
+/// rest muted. Code lines also get keyword, string, comment and number colours by the file's extension (see
+/// `DiffSyntax`; only the foreground changes). At most 2000 input lines are shown; a last chunk then says how many were left out.
 func diffAttributed(_ text: String) -> [AttributedString] {
     var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     if lines.last == "" { lines.removeLast() }
@@ -19,12 +20,20 @@ func diffAttributed(_ text: String) -> [AttributedString] {
     var current = AttributedString()
     var hasLines = false
     var inHeader = true
+    var language: DiffSyntax.Language?
     func flush() {
         if hasLines { chunks.append(current) }
         current = AttributedString()
         hasLines = false
     }
     for line in lines {
+        if line.hasPrefix("diff --git "), let range = line.range(of: " b/", options: .backwards) {
+            language = DiffSyntax.language(forPath: String(line[range.upperBound...]))
+        } else if inHeader, line.hasPrefix("+++ ") {
+            var name = String(line.dropFirst(4))
+            if let tab = name.firstIndex(of: "\t") { name = String(name[..<tab]) }
+            if name != "/dev/null" { language = DiffSyntax.language(forPath: name) }
+        }
         if line.hasPrefix("@@") {
             flush()
             inHeader = false
@@ -42,6 +51,9 @@ func diffAttributed(_ text: String) -> [AttributedString] {
         } else {
             piece.foregroundColor = Palette.body
         }
+        if !inHeader, !line.hasPrefix("@@"), let marker = line.first, "+- ".contains(marker) {
+            piece.applySyntax(DiffSyntax.tokens(in: String(line.dropFirst()), language: language), offset: 1)
+        }
         current.append(piece)
         hasLines = true
     }
@@ -53,6 +65,30 @@ func diffAttributed(_ text: String) -> [AttributedString] {
         chunks.append(more)
     }
     return chunks
+}
+
+extension AttributedString {
+    /// Colours `tokens` (character ranges of a line's text) in place; `offset` is how many characters precede the
+    /// text in `self` (the diff marker). Attributes other than the foreground are untouched.
+    mutating func applySyntax(_ tokens: [DiffSyntax.Token], offset: Int) {
+        for token in tokens {
+            let lower = characters.index(characters.startIndex, offsetBy: token.range.lowerBound + offset)
+            let upper = characters.index(lower, offsetBy: token.range.count)
+            self[lower..<upper].foregroundColor = DiffSyntax.color(token.kind)
+        }
+    }
+}
+
+extension DiffSyntax {
+    /// The palette token of a kind of token.
+    static func color(_ kind: Kind) -> Color {
+        switch kind {
+        case .keyword: return Palette.accent
+        case .string: return Palette.warn
+        case .comment: return Palette.muted
+        case .number: return Palette.number
+        }
+    }
 }
 
 /// A unified diff, one `Text` per hunk, in a vertical scroll view.

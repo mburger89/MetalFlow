@@ -8,6 +8,8 @@ import MetalUI
 struct DiffViewer: Component {
     let model: AppModel
     @FocusState var focused: Bool
+    /// Unified (one column) or side by side; lives only as long as the viewer.
+    @State var sideBySide = false
 
     /// Width of one line-number column, wide enough for five digits in 12 pt Menlo.
     private static let numberWidth = Pixels(44)
@@ -27,6 +29,12 @@ struct DiffViewer: Component {
                 HStack(spacing: Spacing.md) {
                     Text(verbatim: "Diff of \(key?.lane ?? "")").font(size: 15).foregroundColor(Palette.text)
                     Spacer()
+                    Picker("Layout", selection: $sideBySide) {
+                        Text("Unified").accessibilityIdentifier("diff.viewer.mode.unified").tag(false)
+                        Text("Side by side").accessibilityIdentifier("diff.viewer.mode.sideBySide").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: Pixels(220))
                     Button("Close") { model.closeDiffViewer() }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("diff.viewer.close")
@@ -86,8 +94,14 @@ struct DiffViewer: Component {
                 ForEach(Array(file.hunks.enumerated()), id: \.offset) { _, hunk in
                     VStack(alignment: .leading, spacing: 0) {
                         Text(verbatim: hunk.header).font(Theme.mono(12)).foregroundColor(Palette.muted)
-                        ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in
-                            row(line)
+                        if sideBySide {
+                            ForEach(Array(DiffFiles.sideBySide(hunk).enumerated()), id: \.offset) { _, pair in
+                                sideRow(pair, language: DiffSyntax.language(forPath: file.path))
+                            }
+                        } else {
+                            ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in
+                                row(line, language: DiffSyntax.language(forPath: file.path))
+                            }
                         }
                     }
                 }
@@ -104,12 +118,29 @@ struct DiffViewer: Component {
     }
 
     /// One line: both numbers muted in fixed columns, then the text coloured like the inline view.
-    private func row(_ line: DiffLine) -> some Element {
+    private func row(_ line: DiffLine, language: DiffSyntax.Language?) -> some Element {
         HStack(alignment: .top, spacing: Spacing.sm) {
             number(line.oldNumber)
             number(line.newNumber)
-            Text(coloured(line)).frame(maxWidth: .infinity, alignment: .leading)
+            Text(coloured(line, language: language)).frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// One side-by-side row: old cell left, new cell right, each with its own muted line number.
+    private func sideRow(_ pair: SideBySideRow, language: DiffSyntax.Language?) -> some Element {
+        HStack(alignment: .top, spacing: Spacing.md) {
+            cell(pair.left, number: pair.left?.oldNumber, language: language)
+            cell(pair.right, number: pair.right?.newNumber, language: language)
+        }
+    }
+
+    private func cell(_ line: DiffLine?, number value: Int?, language: DiffSyntax.Language?) -> some Element {
+        HStack(alignment: .top, spacing: Spacing.sm) {
+            number(value)
+            Text(line.map { coloured($0, language: language) } ?? AttributedString())
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func number(_ value: Int?) -> some Element {
@@ -118,7 +149,7 @@ struct DiffViewer: Component {
     }
 
     /// The marker is shown again so a line reads as it does in the inline view.
-    private func coloured(_ line: DiffLine) -> AttributedString {
+    private func coloured(_ line: DiffLine, language: DiffSyntax.Language?) -> AttributedString {
         var piece: AttributedString
         switch line.kind {
         case .added:
@@ -133,6 +164,7 @@ struct DiffViewer: Component {
             piece = AttributedString(" " + line.text)
             piece.foregroundColor = Palette.body
         }
+        piece.applySyntax(DiffSyntax.tokens(in: line.text, language: language), offset: 1)
         piece.font = Theme.mono(12)
         return piece
     }

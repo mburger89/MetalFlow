@@ -399,6 +399,21 @@ import Testing
         #expect(model.diffViewer == nil)
     }
 
+    @Test func viewerDefaultsToUnifiedAndSwitchesToSideBySide() async throws {
+        let run = pickRun()
+        let (model, client, window) = try await fixture(run)
+        await client.setDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n")
+        try await press("cand.a.diff", in: window)
+        try await press("diff.expand", in: window)
+        #expect(model.diffViewer != nil)
+        _ = try window.element(identifier: "diff.viewer.mode.unified")
+        _ = try window.element(identifier: "diff.viewer.mode.sideBySide")
+        try await press("diff.viewer.mode.sideBySide", in: window)
+        _ = try window.element(identifier: "diff.viewer")
+        try await press("diff.viewer.mode.unified", in: window)
+        _ = try window.element(identifier: "diff.viewer.file.0")
+    }
+
     @Test func expandOpensTheViewerForTheSameLane() async throws {
         let run = pickRun()
         let (model, client, window) = try await fixture(run)

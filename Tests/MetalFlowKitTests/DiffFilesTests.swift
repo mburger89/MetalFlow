@@ -109,4 +109,63 @@ import Testing
         #expect(DiffFiles.parse("  \n\n").isEmpty)
         #expect(DiffFiles.hiddenLines("") == 0)
     }
+
+    // MARK: - Side by side
+
+    private func hunk(_ spec: [(DiffLine.Kind, String)]) -> DiffHunk {
+        var old = 1, new = 1
+        let lines = spec.map { kind, text -> DiffLine in
+            defer {
+                if kind != .added { old += 1 }
+                if kind != .removed { new += 1 }
+            }
+            return DiffLine(kind: kind, oldNumber: kind == .added ? nil : old,
+                            newNumber: kind == .removed ? nil : new, text: text)
+        }
+        return DiffHunk(header: "@@", lines: lines)
+    }
+
+    @Test func sideBySideShowsContextOnBothSides() {
+        let rows = DiffFiles.sideBySide(hunk([(.context, "a"), (.context, "b")]))
+        #expect(rows.count == 2)
+        #expect(rows.allSatisfy { $0.left != nil && $0.left == $0.right })
+    }
+
+    @Test func sideBySidePairsEqualRuns() {
+        let rows = DiffFiles.sideBySide(hunk([(.context, "k"), (.removed, "o1"), (.removed, "o2"),
+                                              (.added, "n1"), (.added, "n2"), (.context, "t")]))
+        #expect(rows.map { $0.left?.text } == ["k", "o1", "o2", "t"])
+        #expect(rows.map { $0.right?.text } == ["k", "n1", "n2", "t"])
+        #expect(rows[1].left?.oldNumber == 2 && rows[1].right?.newNumber == 2)
+    }
+
+    @Test func sideBySideLeavesRightEmptyWhenMoreRemoved() {
+        let rows = DiffFiles.sideBySide(hunk([(.removed, "o1"), (.removed, "o2"), (.removed, "o3"), (.added, "n1")]))
+        #expect(rows.map { $0.left?.text } == ["o1", "o2", "o3"])
+        #expect(rows.map { $0.right?.text } == ["n1", nil, nil])
+    }
+
+    @Test func sideBySideLeavesLeftEmptyWhenMoreAdded() {
+        let rows = DiffFiles.sideBySide(hunk([(.removed, "o1"), (.added, "n1"), (.added, "n2"), (.added, "n3")]))
+        #expect(rows.map { $0.left?.text } == ["o1", nil, nil])
+        #expect(rows.map { $0.right?.text } == ["n1", "n2", "n3"])
+    }
+
+    @Test func sideBySidePureAdditionSitsOnTheRight() {
+        let rows = DiffFiles.sideBySide(hunk([(.context, "k"), (.added, "n1"), (.added, "n2")]))
+        #expect(rows.map { $0.left?.text } == ["k", nil, nil])
+        #expect(rows.map { $0.right?.text } == ["k", "n1", "n2"])
+    }
+
+    @Test func sideBySidePureRemovalSitsOnTheLeft() {
+        let rows = DiffFiles.sideBySide(hunk([(.removed, "o1"), (.removed, "o2"), (.context, "k")]))
+        #expect(rows.map { $0.left?.text } == ["o1", "o2", "k"])
+        #expect(rows.map { $0.right?.text } == [nil, nil, "k"])
+    }
+
+    @Test func sideBySideStartsANewPairAfterAnAddedRun() {
+        let rows = DiffFiles.sideBySide(hunk([(.removed, "o1"), (.added, "n1"), (.removed, "o2"), (.added, "n2")]))
+        #expect(rows.map { $0.left?.text } == ["o1", "o2"])
+        #expect(rows.map { $0.right?.text } == ["n1", "n2"])
+    }
 }
