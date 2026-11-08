@@ -26,6 +26,8 @@ extension RunEngine {
             await runShell(id, key, config: config, plan: plan, isGate: false)
         case .gate(let config):
             await runShell(id, key, config: config, plan: plan, isGate: true)
+        case .mcpTool(let config):
+            await runMCPTool(id, key, config: config, plan: plan)
         case .openPR(let config):
             await runOpenPR(id, key, config: config, plan: plan)
         case .review(let config):

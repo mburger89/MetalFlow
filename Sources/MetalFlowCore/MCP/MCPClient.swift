@@ -228,8 +228,9 @@ public actor MCPClient {
 
 /// Calls tools on servers, one fresh connection per operation. The engine and Studio use this, so tests replace it.
 public protocol MCPToolCaller: Sendable {
-    func call(server: MCPServerConfig, tool: String, arguments: JSON, timeoutSeconds: Int) async throws -> MCPToolResult
-    func listTools(server: MCPServerConfig, timeoutSeconds: Int) async throws -> [MCPToolInfo]
+    /// `directory` is where a stdio server is started (the repo).
+    func call(server: MCPServerConfig, tool: String, arguments: JSON, timeoutSeconds: Int, directory: URL?) async throws -> MCPToolResult
+    func listTools(server: MCPServerConfig, timeoutSeconds: Int, directory: URL?) async throws -> [MCPToolInfo]
 }
 
 /// The real caller: connects over stdio or HTTP, does the handshake, runs the one operation and shuts down.
@@ -237,12 +238,9 @@ public struct LiveMCPToolCaller: MCPToolCaller {
     public typealias TransportFactory = @Sendable (MCPServerConfig, URL?) throws -> any MCPTransport
 
     private let makeTransport: TransportFactory
-    private let workingDirectory: URL?
 
     /// `makeTransport` defaults to the stdio and HTTP transports; tests pass their own.
-    public init(resolver: ExecutableResolver = ExecutableResolver(), workingDirectory: URL? = nil,
-                makeTransport: TransportFactory? = nil) {
-        self.workingDirectory = workingDirectory
+    public init(resolver: ExecutableResolver = ExecutableResolver(), makeTransport: TransportFactory? = nil) {
         self.makeTransport = makeTransport ?? { server, directory in
             switch server.transport {
             case .stdio(let command, let args, let env):
@@ -255,22 +253,17 @@ public struct LiveMCPToolCaller: MCPToolCaller {
         }
     }
 
-    /// The same caller, running servers in `directory`.
-    public func inDirectory(_ directory: URL?) -> LiveMCPToolCaller {
-        LiveMCPToolCaller(workingDirectory: directory, makeTransport: makeTransport)
+    public func call(server: MCPServerConfig, tool: String, arguments: JSON, timeoutSeconds: Int, directory: URL?) async throws -> MCPToolResult {
+        try await withClient(server, timeoutSeconds, directory) { try await $0.callTool(name: tool, arguments: arguments) }
     }
 
-    public func call(server: MCPServerConfig, tool: String, arguments: JSON, timeoutSeconds: Int) async throws -> MCPToolResult {
-        try await withClient(server, timeoutSeconds) { try await $0.callTool(name: tool, arguments: arguments) }
+    public func listTools(server: MCPServerConfig, timeoutSeconds: Int, directory: URL?) async throws -> [MCPToolInfo] {
+        try await withClient(server, timeoutSeconds, directory) { try await $0.listTools() }
     }
 
-    public func listTools(server: MCPServerConfig, timeoutSeconds: Int) async throws -> [MCPToolInfo] {
-        try await withClient(server, timeoutSeconds) { try await $0.listTools() }
-    }
-
-    private func withClient<T: Sendable>(_ server: MCPServerConfig, _ seconds: Int,
+    private func withClient<T: Sendable>(_ server: MCPServerConfig, _ seconds: Int, _ directory: URL?,
                                          _ body: @escaping @Sendable (MCPClient) async throws -> T) async throws -> T {
-        let client = MCPClient(transport: try makeTransport(server, workingDirectory))
+        let client = MCPClient(transport: try makeTransport(server, directory))
         do {
             let value = try await withMCPTimeout(seconds: seconds) {
                 try await client.start()

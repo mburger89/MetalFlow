@@ -63,6 +63,43 @@ extension FlowDraft {
         }
     }
 
+    /// Edits an MCP Tool node's configuration.
+    func editMCPTool(_ id: NodeID, _ field: String, coalescing: Bool = true, _ change: @escaping (inout MCPToolConfig) -> Void) {
+        editNode(id, field, coalescing: coalescing) { node in
+            if case .mcpTool(var c) = node.kind { change(&c); node.kind = .mcpTool(c) }
+        }
+    }
+
+    /// An MCP Tool node's configuration.
+    func mcpConfig(_ id: NodeID) -> MCPToolConfig? {
+        if case .mcpTool(let c)? = flow.node(id)?.kind { return c }
+        return nil
+    }
+
+    /// The repo whose `.mcp.json` applies to this flow, when it is known: a Repo node with a fixed path or a default, or
+    /// the repo the flow file lives in.
+    var mcpRepo: URL? {
+        for node in flow.repoNodes {
+            guard case .repo(let c) = node.kind else { continue }
+            switch c.mode {
+            case .fixed(let path): if !path.isEmpty { return URL(fileURLWithPath: path) }
+            case .exposed(let path?): if !path.isEmpty { return URL(fileURLWithPath: path) }
+            default: break
+            }
+        }
+        if case .repo(let root, _) = location { return root }
+        return nil
+    }
+
+    /// Picks `tool` for an MCP Tool node. Choosing a different tool than the node has replaces its arguments with a
+    /// skeleton of the tool's required properties.
+    func chooseMCPTool(_ id: NodeID, _ tool: MCPToolInfo) {
+        editMCPTool(id, "mcpTool", coalescing: false) { c in
+            if c.tool != tool.name { c.arguments = tool.argumentSkeleton() }
+            c.tool = tool.name
+        }
+    }
+
     /// Whether an Open PR node opens its pull request as a draft; true for any other node.
     func opensDraft(_ id: NodeID) -> Bool {
         if case .openPR(let c)? = flow.node(id)?.kind { return c.draft }
@@ -187,6 +224,7 @@ struct NodeInspector: Component {
                         .font(family: "Menlo", size: 12)
                         .accessibilityIdentifier("inspector.command")
                     if case .gate = node.kind { FixAttemptsFields(draft: draft, id: id) }
+                case .mcpTool: MCPToolFields(model: model, draft: draft, id: id)
                 case .pick:
                     Text(verbatim: "Waits for you to pick a candidate.").font(size: 12).foregroundColor(Palette.muted)
                 case .openPR:
@@ -263,7 +301,7 @@ extension Node {
     /// Whether the node has placeholders to bind: prompt, judge, review, shell and gate.
     var acceptsInputs: Bool {
         switch kind {
-        case .prompt, .judge, .shell, .gate, .review: true
+        case .prompt, .judge, .shell, .gate, .review, .mcpTool: true
         default: false
         }
     }
@@ -771,5 +809,101 @@ struct IncomingWires: Component {
             if positions.indices.contains(index) { flow.wires[positions[index]].input = value }
         }
         if let selected = draft.selectedWire, !draft.flow.wires.contains(selected) { draft.selectedWire = nil }
+    }
+}
+
+/// Server, tool, arguments and timeout of an MCP Tool node, with a button that asks the server for its tools.
+struct MCPToolFields: Component {
+    let model: AppModel
+    let draft: FlowDraft
+    let id: NodeID
+
+    /// The most tools listed at once.
+    static let maxListed = 40
+
+    var content: some ElementGroup {
+        let draft = draft, id = id, model = model
+        let config = draft.mcpConfig(id) ?? MCPToolConfig(server: "", tool: "")
+        let names = draft.mcpServerNames
+        let argumentsError: String? = {
+            do { _ = try MCPArguments.parse(config.arguments); return nil } catch { return error.localizedDescription }
+        }()
+        VStack(alignment: .leading, spacing: Spacing.md) {
+            Text(verbatim: "Server").font(size: 11).foregroundColor(Palette.muted)
+            if !names.isEmpty {
+                Picker("", selection: Binding(
+                    get: { draft.mcpConfig(id)?.server ?? "" },
+                    set: { value in Self.setServer(draft, id, value) })) {
+                    if !config.server.isEmpty && !names.contains(config.server) {
+                        Text(verbatim: config.server).tag(config.server)
+                    }
+                    if config.server.isEmpty { Text(verbatim: "Choose a server").tag("") }
+                    ForEach(names, id: \.self) { Text(verbatim: $0).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .accessibilityIdentifier("inspector.mcp.serverPicker")
+            }
+            TextField("server name", text: Binding(
+                get: { draft.mcpConfig(id)?.server ?? "" },
+                set: { value in Self.setServer(draft, id, value) }))
+                .font(family: "Menlo", size: 12)
+                .accessibilityIdentifier("inspector.mcp.server")
+            Text(verbatim: "Tool").font(size: 11).foregroundColor(Palette.muted)
+            TextField("tool name", text: Binding(
+                get: { draft.mcpConfig(id)?.tool ?? "" },
+                set: { value in draft.editMCPTool(id, "mcpToolName") { $0.tool = value } }))
+                .font(family: "Menlo", size: 12)
+                .accessibilityIdentifier("inspector.mcp.tool")
+            Button("Load tools") { model.loadMCPTools(id) }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("inspector.mcp.load")
+            switch draft.mcpTools[id] {
+            case .loading?:
+                Text(verbatim: "Asking the server\u{2026}").font(size: 12).foregroundColor(Palette.muted)
+                    .accessibilityIdentifier("inspector.mcp.status")
+            case .failed(let message)?:
+                Text(verbatim: message).font(size: 12).foregroundColor(Palette.bad)
+                    .accessibilityIdentifier("inspector.mcp.error")
+            case .loaded(let tools)?:
+                Text(verbatim: tools.isEmpty ? "The server lists no tools." : "\(tools.count) tools \u{2014} click one to use it")
+                    .font(size: 12).foregroundColor(Palette.muted)
+                    .accessibilityIdentifier("inspector.mcp.status")
+                ForEach(Array(tools.prefix(Self.maxListed)), id: \.name) { tool in
+                    Button(tool.name) { draft.chooseMCPTool(id, tool) }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("inspector.mcp.pick.\(tool.name)")
+                }
+            case nil:
+                Text(verbatim: "Servers come from .mcp.json and ~/.claude.json.").font(size: 12).foregroundColor(Palette.muted)
+            }
+            Text(verbatim: "Arguments (JSON)").font(size: 11).foregroundColor(Palette.muted)
+            TextEditor(text: Binding(
+                get: { draft.mcpConfig(id)?.arguments ?? "" },
+                set: { value in draft.editMCPTool(id, "mcpArguments") { $0.arguments = value } }))
+                .font(family: "Menlo", size: 12)
+                .frame(height: Pixels(140))
+                .accessibilityIdentifier("inspector.mcp.arguments")
+            if let argumentsError {
+                Text(verbatim: argumentsError).font(size: 12).foregroundColor(Palette.bad)
+                    .accessibilityIdentifier("inspector.mcp.argumentsError")
+            } else {
+                Text(verbatim: "Use {name} inside string values; each becomes an input.").font(size: 12).foregroundColor(Palette.muted)
+            }
+            Text(verbatim: "Timeout (seconds)").font(size: 11).foregroundColor(Palette.muted)
+            TextField("\(MCPToolConfig.defaultTimeoutSeconds)", text: Binding(
+                get: { draft.mcpConfig(id)?.timeoutSeconds.map(String.init) ?? "" },
+                set: { value in
+                    let digits = value.filter { $0.isASCII && $0.isNumber }
+                    draft.editMCPTool(id, "mcpTimeout") { $0.timeoutSeconds = Int(digits) }
+                }))
+                .accessibilityIdentifier("inspector.mcp.timeout")
+        }
+        .task(id: "\(id.rawValue)|\(draft.mcpRepo?.path ?? "")") { await model.refreshMCPServers() }
+    }
+
+    static func setServer(_ draft: FlowDraft, _ id: NodeID, _ value: String) {
+        draft.mcpTools[id] = nil
+        draft.editMCPTool(id, "mcpServer") { $0.server = value }
     }
 }

@@ -25,6 +25,11 @@ public final class FlowDraft {
     }
     /// The proposal this draft shows for review, while it is one. The Studio banner and Approve/Reject read it.
     public internal(set) var proposal: Proposal?
+    /// The tools each MCP Tool node's server offered when last asked, or that the asking is under way or failed.
+    /// View state: never undone, and gone with the draft.
+    public internal(set) var mcpTools: [NodeID: MCPToolsState] = [:]
+    /// The MCP server names found for this flow's repo, once read.
+    public internal(set) var mcpServerNames: [String] = []
     /// The flow as last loaded or saved.
     public private(set) var lastSavedFlow: Flow
     /// Whether the flow differs from the one last loaded or saved. Undoing back to it makes the draft clean.
@@ -430,6 +435,13 @@ public enum PaletteEntry: Hashable, Sendable {
         PaletteKind.groups.map { ($0.title, $0.items.map(PaletteEntry.node)) } + [("NOTES", [.note])]
 }
 
+/// What asking an MCP server for its tools has come to.
+public enum MCPToolsState: Sendable, Equatable {
+    case loading
+    case loaded([MCPToolInfo])
+    case failed(String)
+}
+
 /// The node kinds the palette adds.
 public enum PaletteKind: CaseIterable, Sendable {
     /// A flow input.
@@ -450,6 +462,8 @@ public enum PaletteKind: CaseIterable, Sendable {
     case openPR
     /// An agent that reviews each candidate's diff.
     case review
+    /// A call to a tool on another MCP server.
+    case mcpTool
 
     /// The prefix of generated ids, also the palette item's identifier suffix.
     public var idPrefix: String {
@@ -463,6 +477,7 @@ public enum PaletteKind: CaseIterable, Sendable {
         case .pick: "pick"
         case .openPR: "openpr"
         case .review: "review"
+        case .mcpTool: "mcp"
         }
     }
 
@@ -478,6 +493,7 @@ public enum PaletteKind: CaseIterable, Sendable {
         case .pick: "You pick"
         case .openPR: "Open PR"
         case .review: "Review"
+        case .mcpTool: "MCP Tool"
         }
     }
 
@@ -494,13 +510,14 @@ public enum PaletteKind: CaseIterable, Sendable {
         case .pick: return .pick
         case .openPR: return .openPR(OpenPRConfig())
         case .review: return .review(ReviewConfig())
+        case .mcpTool: return .mcpTool(MCPToolConfig(server: "", tool: ""))
         }
     }
 
     /// The palette groups, in order.
     public static let groups: [(title: String, items: [PaletteKind])] = [
         ("INPUTS", [.flowInput, .repo]),
-        ("STEPS", [.prompt, .shell]),
+        ("STEPS", [.prompt, .shell, .mcpTool]),
         ("CHECKS", [.gate, .review]),
         ("DECIDE", [.judge, .pick, .openPR]),
     ]

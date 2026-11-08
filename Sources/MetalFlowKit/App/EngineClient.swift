@@ -60,6 +60,10 @@ public protocol EngineClient: Sendable {
     func approveProposal(_ proposal: Proposal, flow: Flow) throws -> URL
     /// Deletes a proposal.
     func rejectProposal(_ proposal: Proposal) throws
+    /// The names of the MCP servers configured for `repo` (and for the user), sorted. Read from the configuration files.
+    func mcpServerNames(repo: URL?) async -> [String]
+    /// Connects to the named server and lists its tools.
+    func mcpTools(server: String, repo: URL?) async throws -> [MCPToolInfo]
 }
 
 /// The real client: wraps a `RunEngine` and its `RunStore`. The engine is built off the main thread
@@ -164,4 +168,13 @@ public struct LiveEngineClient: EngineClient {
         try store.proposals.approve(proposal, flow: flow, library: store.flowsDirectory)
     }
     public func rejectProposal(_ proposal: Proposal) throws { try store.proposals.remove(proposal) }
+
+    public func mcpServerNames(repo: URL?) async -> [String] {
+        await Task.detached { MCPServerCatalog.load(repo: repo).names }.value
+    }
+
+    public func mcpTools(server: String, repo: URL?) async throws -> [MCPToolInfo] {
+        let found = try await Task.detached { try MCPServerCatalog.load(repo: repo).server(named: server) }.value
+        return try await LiveMCPToolCaller().listTools(server: found, timeoutSeconds: 30, directory: repo)
+    }
 }

@@ -16,14 +16,15 @@ import Testing
         case .pick: 6
         case .openPR: 7
         case .review: 8
+        case .mcpTool: 9
         }
     }
 
     @Test func everyKindHasExactlyOneEntry() {
         let kinds = NodeCatalog.all.map(\.example.kind)
-        #expect(Set(kinds.map(ordinal)) == Set(0...8))
-        #expect(NodeCatalog.all.count == 9)
-        #expect(Set(NodeCatalog.all.map(\.key)).count == 9)
+        #expect(Set(kinds.map(ordinal)) == Set(0...9))
+        #expect(NodeCatalog.all.count == 10)
+        #expect(Set(NodeCatalog.all.map(\.key)).count == 10)
     }
 
     @Test func theKeyIsTheKeyTheFileUses() throws {
@@ -95,9 +96,18 @@ import Testing
         }
     }
 
-    @Test func riskyNodesAreShellGateAndOpenPR() {
+    @Test func riskyNodesAreShellGateOpenPRAndMCPTool() {
         let titles = NodeCatalog.riskyNodes(in: BuiltinFlows.buildFeature).map(\.title)
         #expect(titles == ["swift test", "Open PR"])
         #expect(NodeCatalog.riskyNodes(in: Flow(name: "x", nodes: [], wires: [])).isEmpty)
+        let mcp = Node(id: "m", title: "Call it", kind: .mcpTool(MCPToolConfig(server: "s", tool: "t")), position: Point(x: 0, y: 0))
+        #expect(NodeCatalog.riskyNodes(in: Flow(name: "x", nodes: [mcp], wires: [])).map(\.title) == ["Call it"])
+    }
+
+    @Test func theMCPToolExampleIsDocumentedAndItsPlaceholderIsAnInput() throws {
+        let info = NodeCatalog.info(for: .mcpTool(MCPToolConfig(server: "", tool: "")))
+        #expect(info.key == "mcpTool" && info.fields.map(\.name) == ["server", "tool", "arguments", "timeoutSeconds"])
+        let flow = Flow(name: "x", nodes: [info.example], wires: [])
+        #expect(flow.inputNames(of: info.example.id) == ["issue"])
     }
 }

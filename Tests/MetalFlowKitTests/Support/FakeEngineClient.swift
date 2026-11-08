@@ -208,6 +208,15 @@ actor FakeEngineClient: EngineClient {
         return url
     }
     nonisolated func rejectProposal(_ proposal: Proposal) throws { proposalBox.reject(proposal) }
+
+    /// Seedable MCP servers and their tools, and every `mcpTools` request as "server@repo".
+    nonisolated let mcpBox = MCPBox()
+    func mcpServerNames(repo: URL?) async -> [String] { mcpBox.names }
+    func mcpTools(server: String, repo: URL?) async throws -> [MCPToolInfo] {
+        mcpBox.record("\(server)@\(repo?.path ?? "-")")
+        if let error = mcpBox.error { throw error }
+        return mcpBox.tools
+    }
     private var holdingDiffs = false
     private var heldDiffs: [CheckedContinuation<Void, Never>] = []
     private var diffEntries = 0
@@ -375,4 +384,19 @@ final class ProposalBox: @unchecked Sendable {
         lock.withLock { _approved.append((p, flow, url)); _items.removeAll { $0.slug == p.slug } }
     }
     func reject(_ p: Proposal) { lock.withLock { _rejected.append(p); _items.removeAll { $0.slug == p.slug } } }
+}
+
+
+/// Seedable MCP answers for `FakeEngineClient`.
+final class MCPBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _names: [String] = []
+    private var _tools: [MCPToolInfo] = []
+    private var _error: Error?
+    private var _requests: [String] = []
+    var names: [String] { get { lock.withLock { _names } } set { lock.withLock { _names = newValue } } }
+    var tools: [MCPToolInfo] { get { lock.withLock { _tools } } set { lock.withLock { _tools = newValue } } }
+    var error: Error? { get { lock.withLock { _error } } set { lock.withLock { _error = newValue } } }
+    var requests: [String] { lock.withLock { _requests } }
+    func record(_ request: String) { lock.withLock { _requests.append(request) } }
 }

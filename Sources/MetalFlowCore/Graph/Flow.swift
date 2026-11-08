@@ -179,6 +179,44 @@ public struct ReviewConfig: Codable, Hashable, Sendable {
     }
 }
 
+/// Configuration of an MCP Tool node: one tool call on another MCP server.
+public struct MCPToolConfig: Codable, Hashable, Sendable {
+    /// The server's name in `.mcp.json` or `~/.claude.json`.
+    public var server: String
+    public var tool: String
+    /// JSON object text. `{name}` placeholders work only inside string values.
+    public var arguments: String
+    /// How long the whole call may take; nil means 120 seconds.
+    public var timeoutSeconds: Int?
+
+    public static let defaultTimeoutSeconds = 120
+
+    /// Creates a configuration.
+    public init(server: String, tool: String, arguments: String = "{}", timeoutSeconds: Int? = nil) {
+        self.server = server
+        self.tool = tool
+        self.arguments = arguments
+        self.timeoutSeconds = timeoutSeconds
+    }
+
+    private enum CodingKeys: String, CodingKey { case server, tool, arguments, timeoutSeconds }
+
+    /// Decodes a configuration; missing `arguments` mean `{}`.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        server = try c.decode(String.self, forKey: .server)
+        tool = try c.decode(String.self, forKey: .tool)
+        arguments = try c.decodeIfPresent(String.self, forKey: .arguments) ?? "{}"
+        timeoutSeconds = try c.decodeIfPresent(Int.self, forKey: .timeoutSeconds)
+    }
+
+    /// The timeout in effect.
+    public var effectiveTimeoutSeconds: Int {
+        if let timeoutSeconds, timeoutSeconds > 0 { return timeoutSeconds }
+        return Self.defaultTimeoutSeconds
+    }
+}
+
 /// What a node does.
 public enum NodeKind: Codable, Hashable, Sendable {
     case flowInput(FlowInputConfig)
@@ -192,8 +230,10 @@ public enum NodeKind: Codable, Hashable, Sendable {
     case openPR(OpenPRConfig)
     /// Has an agent review each candidate's diff and send the writing agent back to fix what it finds.
     case review(ReviewConfig)
+    /// Calls one tool on another MCP server; its text result is the output.
+    case mcpTool(MCPToolConfig)
 
-    private enum CodingKeys: String, CodingKey { case flowInput, repo, prompt, shell, gate, judge, pick, openPR, review }
+    private enum CodingKeys: String, CodingKey { case flowInput, repo, prompt, shell, gate, judge, pick, openPR, review, mcpTool }
     private enum PayloadKey: String, CodingKey { case _0 }
 
     /// Decodes the synthesized shape; a `repo` without payload (written before Repo had config) means `.thisRepo`.
@@ -217,6 +257,7 @@ public enum NodeKind: Codable, Hashable, Sendable {
         case .pick: self = .pick
         case .openPR: self = .openPR(try payload(OpenPRConfig.self))
         case .review: self = .review(try payload(ReviewConfig.self))
+        case .mcpTool: self = .mcpTool(try payload(MCPToolConfig.self))
         }
     }
 
@@ -237,6 +278,7 @@ public enum NodeKind: Codable, Hashable, Sendable {
         case .pick: _ = c.nestedContainer(keyedBy: PayloadKey.self, forKey: .pick)
         case .openPR(let v): try put(.openPR, v)
         case .review(let v): try put(.review, v)
+        case .mcpTool(let v): try put(.mcpTool, v)
         }
     }
 }
@@ -338,15 +380,17 @@ public struct Flow: Codable, Hashable, Sendable {
         guard let n = node(id) else { return [] }
         var texts: [String] = []
         var exempt: Set<String> = []
+        var names: [String] = []
         switch n.kind {
         case .prompt(let c): texts = [c.prompt]
         case .judge(let c): texts = [c.prompt]; exempt = ["candidates"]
         case .shell(let c), .gate(let c): texts = [c.command]
         case .review(let c): texts = [c.agent.prompt]; exempt = ["diff"]
+        case .mcpTool(let c): texts = []; names = MCPArguments.placeholders(in: c.arguments)
         case .flowInput, .repo, .pick, .openPR: break
         }
         var seen = Set<String>()
-        return texts.flatMap { Template.placeholders(in: $0) }.filter { !exempt.contains($0) && seen.insert($0).inserted }
+        return (texts.flatMap { Template.placeholders(in: $0) } + names).filter { !exempt.contains($0) && seen.insert($0).inserted }
     }
     /// True when the flow has an Open PR node, so picking a candidate opens a pull request instead of merging.
     public var hasOpenPR: Bool {

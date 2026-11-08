@@ -50,6 +50,7 @@ public enum NodeCatalog {
         .prompt(PromptConfig(model: "sonnet", prompt: "", candidates: [], allowedTools: [], maxTurns: nil)),
         .shell(ShellConfig(command: "")),
         .gate(ShellConfig(command: "")),
+        .mcpTool(MCPToolConfig(server: "", tool: "")),
         .review(ReviewConfig()),
         .judge(PromptConfig(model: "opus", prompt: "", candidates: [], allowedTools: [], maxTurns: nil)),
         .pick,
@@ -127,6 +128,18 @@ public enum NodeCatalog {
                     NodeConfigField("fixAttempts", "integer", required: false, defaultValue: "0", "How many times a failure may send the writing agent back to fix it before the gate gives up."),
                 ],
                 example: node("gate", "swift test", .gate(ShellConfig(command: "swift test", fixAttempts: 2)), x: 744, y: 185))
+        case .mcpTool:
+            return NodeTypeInfo(
+                key: "mcpTool", title: "MCP Tool",
+                summary: "Calls one tool on another MCP server, with no AI in between (like a Shell node, it is deterministic). The server is looked up by name when the node runs, in the repo's .mcp.json and the user's ~/.claude.json (stdio and http servers; no OAuth or SSE). Its output is the tool's text result (structured content is appended as JSON); a tool that reports an error fails the node. It acts on whatever that server can reach, outside this machine too, so use only servers and tools the flow needs. Placeholders {name} work only inside string values of the arguments JSON, never in keys; a string that is exactly one placeholder and whose value is a number, true/false, object or array is sent as that JSON value, otherwise as text. Inputs come from wires or the `inputs` map. It runs once, or once per lane inside lanes, and uses no agent session.",
+                fields: [
+                    NodeConfigField("server", "string", "The server's name as written in .mcp.json or ~/.claude.json, such as \"github\"."),
+                    NodeConfigField("tool", "string", "The tool's name on that server."),
+                    NodeConfigField("arguments", "string", defaultValue: "\"{}\"", "The tool's arguments as JSON object text (a string containing JSON, so quotes inside are escaped). {name} placeholders in string values are filled when the node runs; {{ writes a literal {."),
+                    NodeConfigField("timeoutSeconds", "integer", required: false, defaultValue: "120", "How long the whole call may take before the node fails."),
+                ],
+                example: node("mcp", "Look up issue", .mcpTool(MCPToolConfig(
+                    server: "github", tool: "get_issue", arguments: "{\"issue_number\": \"{issue}\"}")), x: 504, y: 90))
         case .review:
             return NodeTypeInfo(
                 key: "review", title: "Review",
@@ -166,7 +179,7 @@ public enum NodeCatalog {
     public static func riskyNodes(in flow: Flow) -> [Node] {
         flow.nodes.filter { node in
             switch node.kind {
-            case .shell, .gate, .openPR: return true
+            case .shell, .gate, .openPR, .mcpTool: return true
             case .flowInput, .repo, .prompt, .judge, .pick, .review: return false
             }
         }
@@ -186,7 +199,7 @@ public enum NodeCatalog {
     wires: {"from":"<node id>","to":"<node id>","input":"<name>"} carries the output of from into the placeholder {name} of to. \
     A wire also orders execution when the target's text does not mention its name (the usual way to feed a Judge or a Pick).
     Placeholders: {name} in a Prompt's prompt, a Shell/Gate command or a Judge/Review prompt is replaced when the node runs. \
-    Write {{ for a literal {. In a shell command each value is quoted as one shell word for you. Every placeholder needs exactly one source: \
+    Write {{ for a literal {. In an MCP Tool, placeholders go only inside string values of its arguments JSON. In a shell command each value is quoted as one shell word for you. Every placeholder needs exactly one source: \
     a wire into it, or an entry in the node's `inputs` map ({"name":{"fixed":{"_0":"text"}}} for a literal, or {"name":{"exposed":{}}} to ask at launch). \
     Both is an error, and neither is an error. Special placeholders: {candidates} in a Judge, {diff} in a Review. A Repo node wired in gives {repo}.
     Lanes: a Prompt with two or more candidates fans the flow out. Everything downstream of it runs once per lane until a Judge, Pick or Open PR. \

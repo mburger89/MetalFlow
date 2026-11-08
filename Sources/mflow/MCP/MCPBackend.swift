@@ -119,6 +119,7 @@ struct RunSnapshot: Codable, Sendable, Equatable {
         case .pick?: "pick"
         case .openPR?: "open_pr"
         case .review?: "review"
+        case .mcpTool?: "mcp_tool"
         case nil: "unknown"
         }
     }

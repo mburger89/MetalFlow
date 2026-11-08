@@ -203,7 +203,7 @@ final class FakeTransport: MCPTransport, @unchecked Sendable {
         let started = ContinuousClock.now
         await #expect(throws: MCPError.timedOut(seconds: 1)) {
             _ = try await caller.call(server: MCPServerConfig(name: "s", transport: .unsupported("")), tool: "t",
-                                      arguments: .object([:]), timeoutSeconds: 1)
+                                      arguments: .object([:]), timeoutSeconds: 1, directory: nil)
         }
         #expect(ContinuousClock.now - started < .seconds(10))
         #expect(transport.closed)
@@ -216,7 +216,7 @@ final class FakeTransport: MCPTransport, @unchecked Sendable {
         let caller = LiveMCPToolCaller { _, _ in transport }
         let task = Task {
             try await caller.call(server: MCPServerConfig(name: "s", transport: .unsupported("")), tool: "t",
-                                  arguments: .object([:]), timeoutSeconds: 120)
+                                  arguments: .object([:]), timeoutSeconds: 120, directory: nil)
         }
         await waitUntil("the call to be sent") { transport.methods.contains("tools/call") }
         task.cancel()
@@ -229,7 +229,7 @@ final class FakeTransport: MCPTransport, @unchecked Sendable {
     @Test func anUnsupportedServerFailsWithItsMessage() async throws {
         let caller = LiveMCPToolCaller()
         await #expect(throws: MCPError.unsupported("nope")) {
-            _ = try await caller.listTools(server: MCPServerConfig(name: "s", transport: .unsupported("nope")), timeoutSeconds: 5)
+            _ = try await caller.listTools(server: MCPServerConfig(name: "s", transport: .unsupported("nope")), timeoutSeconds: 5, directory: nil)
         }
     }
 }
@@ -267,11 +267,11 @@ private func stdioServer(mode: String = "normal", pidfile: URL? = nil) throws ->
     @Test func listsAndCallsToolsOnARealChildProcess() async throws {
         let caller = LiveMCPToolCaller()
         let server = try stdioServer()
-        let tools = try await caller.listTools(server: server, timeoutSeconds: 30)
+        let tools = try await caller.listTools(server: server, timeoutSeconds: 30, directory: nil)
         #expect(tools.map(\.name) == ["echo", "fail"])
-        let result = try await caller.call(server: server, tool: "echo", arguments: .object(["text": .string("hi")]), timeoutSeconds: 30)
+        let result = try await caller.call(server: server, tool: "echo", arguments: .object(["text": .string("hi")]), timeoutSeconds: 30, directory: nil)
         #expect(result.outputText == "echo: hi")
-        let failed = try await caller.call(server: server, tool: "fail", arguments: .object([:]), timeoutSeconds: 30)
+        let failed = try await caller.call(server: server, tool: "fail", arguments: .object([:]), timeoutSeconds: 30, directory: nil)
         #expect(failed.isError && failed.outputText == "it broke")
     }
 
@@ -280,7 +280,7 @@ private func stdioServer(mode: String = "normal", pidfile: URL? = nil) throws ->
         defer { try? FileManager.default.removeItem(at: pidfile) }
         let caller = LiveMCPToolCaller()
         await #expect(throws: MCPError.timedOut(seconds: 1)) {
-            _ = try await caller.call(server: try stdioServer(mode: "hang", pidfile: pidfile), tool: "echo", arguments: .object([:]), timeoutSeconds: 1)
+            _ = try await caller.call(server: try stdioServer(mode: "hang", pidfile: pidfile), tool: "echo", arguments: .object([:]), timeoutSeconds: 1, directory: nil)
         }
         let pid = try #require(Int32(try String(contentsOf: pidfile, encoding: .utf8)))
         #expect(await pollUntil(timeout: .seconds(10)) { kill(pid, 0) != 0 })
@@ -291,7 +291,7 @@ private func stdioServer(mode: String = "normal", pidfile: URL? = nil) throws ->
         defer { try? FileManager.default.removeItem(at: pidfile) }
         let caller = LiveMCPToolCaller()
         let server = try stdioServer(mode: "hang", pidfile: pidfile)
-        let task = Task { try await caller.call(server: server, tool: "echo", arguments: .object([:]), timeoutSeconds: 120) }
+        let task = Task { try await caller.call(server: server, tool: "echo", arguments: .object([:]), timeoutSeconds: 120, directory: nil) }
         await waitUntil("the server to start") { FileManager.default.fileExists(atPath: pidfile.path) && ((try? String(contentsOf: pidfile, encoding: .utf8)) ?? "") != "" }
         try await Task.sleep(for: .milliseconds(500))
         task.cancel()
@@ -303,7 +303,7 @@ private func stdioServer(mode: String = "normal", pidfile: URL? = nil) throws ->
     @Test func aServerThatDiesReportsItsStderr() async throws {
         let caller = LiveMCPToolCaller()
         do {
-            _ = try await caller.call(server: try stdioServer(mode: "die"), tool: "echo", arguments: .object([:]), timeoutSeconds: 30)
+            _ = try await caller.call(server: try stdioServer(mode: "die"), tool: "echo", arguments: .object([:]), timeoutSeconds: 30, directory: nil)
             Issue.record("expected a failure")
         } catch let error as MCPError {
             #expect(error.localizedDescription.contains("boom: cannot continue"))
@@ -314,7 +314,7 @@ private func stdioServer(mode: String = "normal", pidfile: URL? = nil) throws ->
         let caller = LiveMCPToolCaller()
         let server = MCPServerConfig(name: "x", transport: .stdio(command: "definitely-not-a-program-xyz", args: [], env: [:]))
         do {
-            _ = try await caller.listTools(server: server, timeoutSeconds: 10)
+            _ = try await caller.listTools(server: server, timeoutSeconds: 10, directory: nil)
             Issue.record("expected a failure")
         } catch let error as MCPError {
             #expect(error.localizedDescription.contains("definitely-not-a-program-xyz"))

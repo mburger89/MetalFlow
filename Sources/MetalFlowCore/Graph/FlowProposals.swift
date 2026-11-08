@@ -43,7 +43,7 @@ public enum FlowAuthoring {
              .multipleFanOuts(let id), .judgeWithoutFanOut(let id), .unboundInput(let id, _), .inputBoundTwice(let id, _),
              .openPRWithoutPick(let id), .multipleOpenPRs(let id), .reviewOutsideCandidates(let id), .multipleReviews(let id),
              .reviewBeforeGate(let id), .agentAfterReview(let id), .badSessionSource(let id), .sessionScopeMismatch(let id),
-             .sessionContinuedTwice(let id):
+             .sessionContinuedTwice(let id), .badMCPArguments(let id):
             return id
         case .cycle(let ids): return ids.first
         case .danglingWire(let wire): return wire.from

@@ -40,6 +40,8 @@ public enum FlowError: Error, Equatable, Sendable {
     case sessionScopeMismatch(NodeID)
     /// A second step continues a session that another step already continues; this is the second.
     case sessionContinuedTwice(NodeID)
+    /// An MCP Tool node's arguments are not a JSON object.
+    case badMCPArguments(NodeID)
 }
 
 extension FlowError: LocalizedError {
@@ -65,6 +67,7 @@ extension FlowError: LocalizedError {
         case .badSessionSource(let id): return FlowError.badSourceMessage(title: id.rawValue)
         case .sessionScopeMismatch(let id): return FlowError.scopeMessage(title: id.rawValue)
         case .sessionContinuedTwice: return "Only one step can continue a given session."
+        case .badMCPArguments(let id): return "MCP Tool '\(id.rawValue)': the arguments must be a JSON object"
         }
     }
 }
@@ -93,6 +96,8 @@ extension Flow {
             return FlowError.badSourceMessage(title: node(id)?.title ?? id.rawValue)
         case .sessionScopeMismatch(let id):
             return FlowError.scopeMessage(title: node(id)?.title ?? id.rawValue)
+        case .badMCPArguments(let id):
+            return "\(node(id)?.title ?? id.rawValue): the arguments must be a JSON object, such as {\"name\": \"value\"}"
         default:
             return error.errorDescription ?? "\(error)"
         }
@@ -179,6 +184,7 @@ extension Flow {
 
         for id in order {
             guard let n = node(id) else { continue }
+            if case .mcpTool(let config) = n.kind, (try? MCPArguments.parse(config.arguments)) == nil { throw .badMCPArguments(id) }
             let wired = Set(self.inputs(of: id).map(\.input))
             for name in inputNames(of: id) {
                 let bound = n.inputs[name] != nil

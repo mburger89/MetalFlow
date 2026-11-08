@@ -22,6 +22,7 @@ extension Node {
         case .pick: "YOU PICK"
         case .openPR: "OPEN PR"
         case .review: "REVIEW"
+        case .mcpTool: "MCP TOOL"
         }
     }
 
@@ -30,7 +31,7 @@ extension Node {
         switch kind {
         case .flowInput, .repo: Color(Hsla.rgb(0x8b93a1))
         case .prompt: Palette.accent
-        case .shell, .gate, .review: Color(Hsla.rgb(0x4fd1a5))
+        case .shell, .gate, .review, .mcpTool: Color(Hsla.rgb(0x4fd1a5))
         case .judge: Palette.warn
         case .pick: Color(Hsla.rgb(0xd2a8ff))
         case .openPR: Palette.ok
@@ -49,6 +50,8 @@ extension Node {
         case .pick: "Merge the chosen branch back"
         case .openPR(let c): c.draft ? "Draft pull request" : "Pull request"
         case .review(let c): c.agent.model
+        case .mcpTool(let c):
+            c.server.isEmpty && c.tool.isEmpty ? "Choose a server and tool" : "\(c.server) \u{00B7} \(c.tool)"
         }
     }
 }

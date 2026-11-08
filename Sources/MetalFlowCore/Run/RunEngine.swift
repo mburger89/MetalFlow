@@ -90,6 +90,8 @@ public actor RunEngine {
     let git: Git
     let limiter: SessionLimiter
     let shellEnvironment: [String: String]
+    let mcp: any MCPToolCaller
+    let mcpServers: @Sendable (URL) -> MCPServerCatalog
 
     var runs: [RunID: Run] = [:]
     var tasks: [RunID: Task<Void, Never>] = [:]
@@ -104,9 +106,11 @@ public actor RunEngine {
     /// Background cleanups started by `restore()`.
     var restoreCleanups: [Task<Void, Never>] = []
 
-    /// Creates an engine. `shellEnvironment` is merged into the environment of shell and gate nodes.
+    /// Creates an engine. `shellEnvironment` is merged into the environment of shell and gate nodes. `mcp` makes the calls of MCP Tool nodes and `mcpServers` finds the servers configured for a repo; both read the real configuration by default.
     public init(store: RunStore, runner: any CommandRunner, agent: any AgentSession, issues: GitHubIssues,
-                maxSessions: Int = RunSettings.defaultMaxSessions, shellEnvironment: [String: String] = [:]) {
+                maxSessions: Int = RunSettings.defaultMaxSessions, shellEnvironment: [String: String] = [:],
+                mcp: any MCPToolCaller = LiveMCPToolCaller(),
+                mcpServers: @escaping @Sendable (URL) -> MCPServerCatalog = { MCPServerCatalog.load(repo: $0) }) {
         self.store = store
         self.runner = runner
         self.agent = agent
@@ -115,6 +119,8 @@ public actor RunEngine {
         self.git = Git(runner: runner)
         self.limiter = SessionLimiter(max: maxSessions)
         self.shellEnvironment = shellEnvironment
+        self.mcp = mcp
+        self.mcpServers = mcpServers
         (updates, continuation) = AsyncStream.makeStream(of: Run.self, bufferingPolicy: .bufferingNewest(256))
     }
 
