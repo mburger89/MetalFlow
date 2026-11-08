@@ -71,9 +71,9 @@ public enum NodeCatalog {
 
     private static let promptFields = [
         NodeConfigField("model", "string", "The model for a single run: sonnet, opus, haiku, a full Claude model id, or ollama:<name> / lmstudio:<name> for a local model. Ignored when candidates is not empty."),
-        NodeConfigField("prompt", "string", "The instruction. {name} inserts the input called name (see Inputs); {{ writes a literal {."),
-        NodeConfigField("candidates", "array of string", defaultValue: "[]", "One model per parallel lane. Two or more split the flow into lanes a, b, c, ... that each run this step with their own model (a fan-out); [] or one entry runs once. At most 26, and a flow can have only one fan-out."),
-        NodeConfigField("allowedTools", "array of string", defaultValue: "[]", "Tools the agent may use without asking: " + tools + ". Anything else is denied. Give read-only tools to a step that must not change files."),
+        NodeConfigField("prompt", "string", "The instruction. {name} inserts the input called name; {{ writes a literal {."),
+        NodeConfigField("candidates", "array of string", defaultValue: "[]", "Always write this key. One model per parallel lane. Two or more split the flow into lanes a, b, c, ... that each run this step with their own model (a fan-out); [] or one entry runs once. At most 26, and a flow can have only one fan-out."),
+        NodeConfigField("allowedTools", "array of string", defaultValue: "[]", "Always write this key. Tools the agent may use without asking: " + tools + ". Anything else is denied. Give read-only tools to a step that must not change files."),
         NodeConfigField("maxTurns", "integer", required: false, "Limit on the agent's turns; leave out for no limit."),
         NodeConfigField("continuesSessionOf", "node id", required: false, "The id of an earlier Prompt on the path to this node whose conversation this step continues instead of starting fresh. Both must be in lanes or both outside them, and a session can be continued by only one step."),
     ]
