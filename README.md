@@ -78,6 +78,18 @@ while an `mflow` command is running, and Ctrl-C cancels it.
 Run data lives in `~/Library/Application Support/MetalFlow`. Set `METALFLOW_HOME` to
 use another location.
 
+## Use it from an MCP client
+
+`mflow mcp` serves MetalFlow over the Model Context Protocol on stdio, so a client such as Claude Code can list flows and runs, launch a run, watch it, and do what you would do at a "needs you" point: answer, follow up, resume, pick, keep a branch, discard or cancel.
+
+```sh
+claude mcp add metalflow -- <path>/mflow mcp
+```
+
+Set `METALFLOW_HOME` in the server's environment to use another run store. The tools are `list_flows`, `list_runs`, `get_run`, `launch_run`, `answer`, `follow_up`, `resume_run`, `pick`, `keep_branch`, `discard_run`, `cancel_run`, `retry_node`, `get_diff` and `wait_for_run`. Only `wait_for_run` blocks, and it has a time limit.
+
+Runs execute inside the server process, as they do inside a following `mflow` command, so they advance only while a client keeps the server alive. When the client disconnects or the server gets SIGINT, SIGTERM or SIGHUP, the runs it drives are stopped: a run that has had a follow-up is suspended (`resume_run` continues it), any other is cancelled. A run another process is driving shows as running elsewhere and cannot be changed from the server.
+
 ## Test
 
 ```sh

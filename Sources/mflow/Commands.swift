@@ -20,6 +20,8 @@ commands:
                                                   print the pull request's URL
   discard <id>                                    throw the run away
   branch <id> <lane> <name>                       keep a candidate as a local branch
+  mcp                                             serve MetalFlow to an MCP client over stdio (runs advance only
+                                                  while it is alive; stdin closing or a signal stops them)
 
 Runs execute only while an mflow command is running: launch, answer, follow-up and resume
 stay alive until the run settles (needs you, completed, failed or cancelled).
@@ -107,12 +109,13 @@ func requirePositionals(_ a: Arguments, min: Int, max: Int? = nil, name: String)
 }
 
 /// The commands `run()` dispatches.
-let knownCommands: Set<String> = ["init-flow", "launch", "list", "show", "answer", "follow-up", "resume", "pick", "discard", "branch"]
+let knownCommands: Set<String> = ["init-flow", "launch", "list", "show", "answer", "follow-up", "resume", "pick", "discard", "branch", "mcp"]
 
 /// The stderr text for a missing or unknown command (exit 64), or nil when `argv` names a known one.
 func commandLineProblem(_ argv: [String]) -> String? {
     guard let command = argv.first else { return usageText }
     guard knownCommands.contains(command) else { return "mflow: unknown command '\(command)'\n\n\(usageText)" }
+    if command == "mcp", argv.count > 1 { return "mflow: mcp takes no arguments\n\n\(usageText)" }
     return nil
 }
 

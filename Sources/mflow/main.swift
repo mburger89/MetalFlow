@@ -10,6 +10,7 @@ func run() async -> Int32 {
         return 64
     }
     let command = argv[0]
+    if command == "mcp" { return await runMCPServer() }
     do {
         let args = try parseArguments(Array(argv.dropFirst()))
         let resolver = ExecutableResolver()
