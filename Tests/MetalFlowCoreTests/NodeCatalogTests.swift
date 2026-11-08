@@ -1,0 +1,103 @@
+import Foundation
+import Testing
+@testable import MetalFlowCore
+
+@Suite struct NodeCatalogTests {
+    /// An exhaustive switch with no default: adding a `NodeKind` case breaks this build until it is counted here
+    /// (and `NodeCatalog.info(for:)` breaks until it is described).
+    private func ordinal(_ kind: NodeKind) -> Int {
+        switch kind {
+        case .flowInput: 0
+        case .repo: 1
+        case .prompt: 2
+        case .shell: 3
+        case .gate: 4
+        case .judge: 5
+        case .pick: 6
+        case .openPR: 7
+        case .review: 8
+        }
+    }
+
+    @Test func everyKindHasExactlyOneEntry() {
+        let kinds = NodeCatalog.all.map(\.example.kind)
+        #expect(Set(kinds.map(ordinal)) == Set(0...8))
+        #expect(NodeCatalog.all.count == 9)
+        #expect(Set(NodeCatalog.all.map(\.key)).count == 9)
+    }
+
+    @Test func theKeyIsTheKeyTheFileUses() throws {
+        for info in NodeCatalog.all {
+            let data = try JSONEncoder().encode(info.example.kind)
+            let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(object.keys.sorted() == [info.key], "\(info.key)")
+            #expect(NodeCatalog.key(of: info.example.kind) == info.key)
+        }
+    }
+
+    @Test func eachExampleIsACompleteNodeThatDecodes() throws {
+        for info in NodeCatalog.all {
+            #expect(!info.summary.isEmpty && !info.title.isEmpty)
+            let data = info.exampleJSON.encoded()
+            let node = try JSONDecoder().decode(Node.self, from: data)
+            #expect(node == info.example, "\(info.key)")
+            #expect(ordinalMatches(node.kind, info.example.kind))
+        }
+    }
+
+    private func ordinalMatches(_ a: NodeKind, _ b: NodeKind) -> Bool { ordinal(a) == ordinal(b) }
+
+    @Test func everyBuiltInNodeEncodesToTheShapeTheCatalogShows() throws {
+        for flow in BuiltinFlows.all {
+            for node in flow.nodes {
+                let data = try JSONEncoder().encode(node.kind)
+                let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+                #expect(NodeCatalog.all.map(\.key).contains(object.keys.first!), "\(flow.name) \(node.id)")
+            }
+        }
+    }
+
+    @Test func fieldNamesAreTheConfigsKeys() throws {
+        func keys(_ kind: NodeKind) throws -> Set<String> {
+            let data = try JSONEncoder().encode(kind)
+            let outer = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let inner = try #require(outer.values.first as? [String: Any])
+            return Set((inner["_0"] as? [String: Any] ?? [:]).keys)
+        }
+        for info in NodeCatalog.all {
+            let documented = Set(info.fields.map(\.name))
+            let written = try keys(info.example.kind)
+            #expect(written.isSubset(of: documented), "\(info.key): undocumented \(written.subtracting(documented))")
+        }
+        // Every key of a fully filled Prompt is documented too.
+        let full = NodeKind.prompt(PromptConfig(model: "m", prompt: "p", candidates: ["a"], allowedTools: ["t"], maxTurns: 3, continuesSessionOf: "x"))
+        #expect(try keys(full) == Set(NodeCatalog.info(for: full).fields.map(\.name)))
+    }
+
+    @Test func theShapesTheDescriptionsPromiseAreTheRealOnes() throws {
+        func json<T: Encodable>(_ v: T) throws -> String {
+            let e = JSONEncoder()
+            e.outputFormatting = [.sortedKeys]
+            return String(decoding: try e.encode(v), as: UTF8.self)
+        }
+        #expect(try json(RepoMode.exposed(default: nil)) == #"{"exposed":{}}"#)
+        #expect(try json(InputBinding.exposed(default: nil)) == #"{"exposed":{}}"#)
+        #expect(try json(RepoMode.fixed(path: "/r")) == #"{"fixed":{"path":"\/r"}}"#)
+        #expect(try json(RepoMode.thisRepo) == #"{"thisRepo":{}}"#)
+        #expect(try json(InputBinding.fixed("x")) == #"{"fixed":{"_0":"x"}}"#)
+        #expect(try json(OpenPRConfig()) == #"{"draft":true}"#)
+        #expect(try json(NodeKind.pick) == #"{"pick":{}}"#)
+    }
+
+    @Test func theFlowGuideMentionsWhatAModelMustKnow() {
+        for word in ["formatVersion", "wires", "positions", "position", "inputs", "{{", "fan", "Repo"] {
+            #expect(NodeCatalog.flowGuide.contains(word) || word == "positions", "\(word)")
+        }
+    }
+
+    @Test func riskyNodesAreShellGateAndOpenPR() {
+        let titles = NodeCatalog.riskyNodes(in: BuiltinFlows.buildFeature).map(\.title)
+        #expect(titles == ["swift test", "Open PR"])
+        #expect(NodeCatalog.riskyNodes(in: Flow(name: "x", nodes: [], wires: [])).isEmpty)
+    }
+}

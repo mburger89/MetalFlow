@@ -32,7 +32,7 @@ public enum FlowFile {
 
     /// Makes legacy flows independent of a repo: outside a `.flows` folder `.thisRepo` becomes exposed,
     /// and a flow without a Repo node gets one.
-    private static func normalised(_ input: Flow, inFlowsDirectory: Bool) -> Flow {
+    static func normalised(_ input: Flow, inFlowsDirectory: Bool) -> Flow {
         var flow = input
         let fallback = RepoConfig(mode: inFlowsDirectory ? .thisRepo : .exposed(default: nil))
         if !inFlowsDirectory {
@@ -52,11 +52,39 @@ public enum FlowFile {
         return flow
     }
 
-    /// Saves `flow` to `url` as pretty-printed JSON with sorted keys, creating parent directories.
-    public static func save(_ flow: Flow, to url: URL) throws {
+    /// Decodes flow JSON that is either a whole flow file (`{"formatVersion":1,"flow":{...}}`) or a bare flow object,
+    /// and normalises it as `load` does for a file outside a `.flows` folder (unless `inFlowsDirectory`).
+    /// A decoding error names the JSON path of the problem.
+    public static func decode(_ data: Data, inFlowsDirectory: Bool = false) throws -> Flow {
+        let decoder = JSONDecoder()
+        let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let flow: Flow
+        if let root, root["flow"] != nil {
+            if let version = root["formatVersion"] as? Int, version != currentVersion { throw LoadError.unsupportedFormatVersion(version) }
+            flow = try decoder.decode(Wrapper.self, from: wrapperData(root)).flow
+        } else {
+            flow = try decoder.decode(Flow.self, from: data)
+        }
+        return normalised(flow, inFlowsDirectory: inFlowsDirectory)
+    }
+
+    /// A wrapper whose `formatVersion` is filled in when the author left it out.
+    private static func wrapperData(_ root: [String: Any]) throws -> Data {
+        var root = root
+        if root["formatVersion"] == nil { root["formatVersion"] = currentVersion }
+        return try JSONSerialization.data(withJSONObject: root)
+    }
+
+    /// The bytes `save` writes: pretty-printed JSON with sorted keys.
+    public static func encoded(_ flow: Flow) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(Wrapper(formatVersion: currentVersion, flow: flow))
+        return try encoder.encode(Wrapper(formatVersion: currentVersion, flow: flow))
+    }
+
+    /// Saves `flow` to `url` as pretty-printed JSON with sorted keys, creating parent directories.
+    public static func save(_ flow: Flow, to url: URL) throws {
+        let data = try encoded(flow)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
     }

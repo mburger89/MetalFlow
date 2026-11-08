@@ -88,6 +88,8 @@ claude mcp add metalflow -- <path>/mflow mcp
 
 Set `METALFLOW_HOME` in the server's environment to use another run store. The tools are `list_flows`, `list_runs`, `get_run`, `launch_run`, `answer`, `follow_up`, `resume_run`, `pick`, `keep_branch`, `discard_run`, `cancel_run`, `retry_node`, `get_diff` and `wait_for_run`. Only `wait_for_run` blocks, and it has a time limit.
 
+A model can also write flows: `list_node_types` describes the flow format and every node, `get_flow` returns an existing flow as an example, `validate_flow` checks a draft, and `propose_flow` hands a valid one over. A proposal cannot run. It waits in the Proposed group of the Studio's flow list, where you can read it, edit it, and Approve it into the library or Reject it. `list_proposals` and `withdraw_proposal` manage pending ones.
+
 Runs execute inside the server process, as they do inside a following `mflow` command, so they advance only while a client keeps the server alive. When the client disconnects or the server gets SIGINT, SIGTERM or SIGHUP, the runs it drives are stopped: a run that has had a follow-up is suspended (`resume_run` continues it), any other is cancelled. A run another process is driving shows as running elsewhere and cannot be changed from the server.
 
 ## Test

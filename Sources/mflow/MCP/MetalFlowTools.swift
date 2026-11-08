@@ -75,9 +75,13 @@ func truncatedDiff(_ diff: String, limit: Int = maxDiffBytes) -> (text: String, 
 }
 
 /// The tools of the MetalFlow server, written against a backend.
-func metalFlowTools(backend: any MCPBackend) -> [MCPTool] {
+func metalFlowTools(backend: any MCPBackend, clientName: @escaping @Sendable () -> String? = { nil }) -> [MCPTool] {
     let advance = " The run advances only while this server is alive; call wait_for_run to watch it."
-    return [
+    return runTools(backend: backend, advance: advance) + authoringTools(backend: backend, clientName: clientName)
+}
+
+private func runTools(backend: any MCPBackend, advance: String) -> [MCPTool] {
+    [
         MCPTool(
             name: "list_flows",
             description: "List the flows MetalFlow can run: the built-in ones, the user's library flows and the flows saved in known repos. Use it before launch_run to find a flow's name and the inputs it needs (and whether it needs a repo).",
@@ -217,6 +221,141 @@ func metalFlowTools(backend: any MCPBackend) -> [MCPTool] {
                 let result = try await backend.wait(try string(args, "run_id"), timeoutSeconds: seconds)
                 let lead = result.settled ? "settled" : "still running after \(seconds) s; call wait_for_run again"
                 return runResult(result.run, lead: lead, extra: ["settled": .bool(result.settled)])
+            }),
+    ]
+}
+
+
+// MARK: - Flow authoring
+
+private let authoringWorkflow = "To author a flow: read list_node_types, look at a complete example with get_flow, write the flow, check it with validate_flow until it is ok, then hand it over with propose_flow. A proposed flow cannot run: a person reviews it in the MetalFlow app (Studio) and approves or rejects it first."
+
+/// The flow JSON argument as bytes: a JSON object, or a string holding JSON.
+private func flowData(_ args: [String: JSON]) throws -> Data {
+    switch args["flow_json"] {
+    case .string(let text)?: return Data(text.utf8)
+    case .object(let o)?: return JSON.object(o).encoded()
+    default: throw InvalidParams(message: "flow_json must be the flow as a JSON object (or a string of JSON)")
+    }
+}
+
+private func problemsText(_ problems: [FlowProblem]) -> String {
+    problems.map { "- " + ($0.node.map { "[\($0)] " } ?? "") + $0.message }.joined(separator: "\n")
+}
+
+private func problemsJSON(_ problems: [FlowProblem]) -> JSON {
+    .array(problems.map { p in
+        var o: [String: JSON] = ["message": .string(p.message)]
+        if let node = p.node { o["node"] = .string(node) }
+        return .object(o)
+    })
+}
+
+private func nodeTypeJSON(_ info: NodeTypeInfo) -> JSON {
+    .object([
+        "key": .string(info.key), "title": .string(info.title), "description": .string(info.summary),
+        "fields": .array(info.fields.map { f in
+            var o: [String: JSON] = ["name": .string(f.name), "type": .string(f.type), "required": .bool(f.required), "meaning": .string(f.meaning)]
+            if let d = f.defaultValue { o["default"] = .string(d) }
+            return .object(o)
+        }),
+        "example_node": info.exampleJSON,
+    ])
+}
+
+/// The text `list_node_types` returns: the flow guide, then each node kind with its settings and example.
+func nodeCatalogText() -> String {
+    var out = ["FLOW FORMAT", NodeCatalog.flowGuide, "", "NODE TYPES"]
+    for info in NodeCatalog.all {
+        out.append("")
+        out.append("## \(info.title)  (kind key: \(info.key))")
+        out.append(info.summary)
+        if info.fields.isEmpty { out.append("Settings: none.") } else {
+            out.append("Settings, inside kind.\(info.key)._0:")
+            for f in info.fields {
+                out.append("- \(f.name) (\(f.type), \(f.required ? "required" : "optional")\(f.defaultValue.map { ", default \($0)" } ?? "")): \(f.meaning)")
+            }
+        }
+        out.append("Example node:")
+        out.append(String(decoding: info.exampleJSON.encoded(), as: UTF8.self))
+    }
+    return out.joined(separator: "\n")
+}
+
+private func authoringTools(backend: any MCPBackend, clientName: @escaping @Sendable () -> String?) -> [MCPTool] {
+    let flowJSONProp: JSON = .object(["description": .string("The flow as a JSON object: either the whole file {\"formatVersion\":1,\"flow\":{...}} or just the flow object {\"name\",\"nodes\",\"wires\"}. A string holding that JSON is also accepted.")])
+    return [
+        MCPTool(
+            name: "list_node_types",
+            description: "Describe how to write a MetalFlow flow: the flow file format (nodes, wires, {placeholders}, lanes) and every kind of node with what it does, where it may go, its settings (name, type, required, default, meaning) and one complete example node. Read this first when you are asked to create or change a flow. " + authoringWorkflow,
+            inputSchema: schema(),
+            annotations: readOnly(),
+            handler: { _ in
+                ToolResult(text: nodeCatalogText(), structured: .object([
+                    "flow_guide": .string(NodeCatalog.flowGuide), "node_types": .array(NodeCatalog.all.map(nodeTypeJSON)),
+                ]))
+            }),
+        MCPTool(
+            name: "get_flow",
+            description: "Return an existing flow (a built-in, a library flow or a known repo's flow) as the JSON a flow file holds, to use as a worked example when writing a new flow. Find names with list_flows. The built-in 'Fix GitHub issue' and 'Build a feature' flows use every common node kind.",
+            inputSchema: schema(["flow": prop("string", "The flow's name from list_flows (case-insensitive), or the path to a .flow file.")], required: ["flow"]),
+            annotations: readOnly(),
+            handler: { args in
+                let (name, json) = try await backend.flowFile(try string(args, "flow"))
+                return ToolResult(text: json, structured: .object(["name": .string(name), "flow": (try? JSON.parse(Data(json.utf8))) ?? .null]))
+            }),
+        MCPTool(
+            name: "validate_flow",
+            description: "Check a flow you wrote without saving it. Returns ok, or the problems that stop it from running, each with the message MetalFlow shows and the node it concerns; JSON mistakes name the path (for example nodes[2].kind.shell._0). It reports one structural problem at a time, so fix it and validate again until ok. " + authoringWorkflow,
+            inputSchema: schema(["flow_json": flowJSONProp], required: ["flow_json"]),
+            annotations: readOnly(),
+            handler: { args in
+                let (flow, decodeProblems) = FlowAuthoring.decode(try flowData(args))
+                let problems = flow.map(FlowAuthoring.problems(in:)) ?? decodeProblems
+                let name = flow?.name
+                if problems.isEmpty, let flow {
+                    return ToolResult(text: "ok: '\(flow.name)' is a valid flow with \(flow.nodes.count) nodes and \(flow.wires.count) wires.",
+                                      structured: .object(["ok": .bool(true), "name": .string(flow.name), "problems": .array([])]))
+                }
+                var structured: [String: JSON] = ["ok": .bool(false), "problems": problemsJSON(problems)]
+                if let name { structured["name"] = .string(name) }
+                return ToolResult(text: "not valid:\n" + problemsText(problems), structured: .object(structured))
+            }),
+        MCPTool(
+            name: "propose_flow",
+            description: "Hand a flow you wrote to the person for review. It is checked first and refused with the problems if invalid. A valid flow is saved as a proposal, not as a runnable flow: it does not appear in list_flows and launch_run cannot start it. The person opens it in the MetalFlow app, may edit it, and approves or rejects it; only an approved flow joins the library. Proposing again with the same flow name replaces your earlier proposal, so use that to revise. Give a short summary of what the flow does and why. " + authoringWorkflow,
+            inputSchema: schema(["flow_json": flowJSONProp, "summary": prop("string", "What the flow does and why, in a sentence or two. The person reads this when reviewing.")],
+                                required: ["flow_json", "summary"]),
+            annotations: .object(["readOnlyHint": .bool(false), "destructiveHint": .bool(false)]),
+            handler: { args in
+                let (flow, decodeProblems) = FlowAuthoring.decode(try flowData(args))
+                guard let flow else { return .failure("not proposed: the flow is not valid:\n" + problemsText(decodeProblems)) }
+                let problems = FlowAuthoring.problems(in: flow)
+                guard problems.isEmpty else { return .failure("not proposed: the flow is not valid:\n" + problemsText(problems)) }
+                let proposal = try await backend.propose(flow, summary: try string(args, "summary"), client: clientName())
+                var text = "proposed '\(proposal.name)'. It cannot run yet: a person reviews it in the MetalFlow app and approves or rejects it."
+                if !proposal.riskyNodes.isEmpty { text += " The reviewer will be warned about: \(proposal.riskyNodes.joined(separator: ", "))." }
+                return ToolResult(text: text, structured: JSON.from(proposal))
+            }),
+        MCPTool(
+            name: "list_proposals",
+            description: "List the flows that have been proposed and are waiting for a person's approval in the MetalFlow app. Use it to see whether your proposal is still pending: once approved or rejected it disappears from this list (an approved flow then shows in list_flows).",
+            inputSchema: schema(),
+            annotations: readOnly(),
+            handler: { _ in
+                let proposals = try await backend.listProposals()
+                let lines = proposals.map { "\($0.name)  proposed by \($0.client ?? "unknown client"): \($0.summary)" }
+                return ToolResult(text: lines.isEmpty ? "no pending proposals" : lines.joined(separator: "\n"),
+                                  structured: .object(["proposals": .array(proposals.map { JSON.from($0) })]))
+            }),
+        MCPTool(
+            name: "withdraw_proposal",
+            description: "Take back a pending proposal so the person no longer sees it. Use it when you proposed a flow by mistake or no longer want it reviewed. To change a proposal, propose_flow again under the same name instead.",
+            inputSchema: schema(["name": prop("string", "The flow's name as list_proposals shows it.")], required: ["name"]),
+            annotations: destructive(),
+            handler: { args in
+                let message = try await backend.withdrawProposal(try string(args, "name"))
+                return ToolResult(text: message, structured: .object(["message": .string(message)]))
             }),
     ]
 }

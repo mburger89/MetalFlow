@@ -58,7 +58,7 @@ private final class Spawned: @unchecked Sendable {
         #expect(replies.count == 3, "one reply per request, none for the notification: \(output)")
         func reply(_ id: Int) -> JSON? { replies.first { $0["id"] == .int(id) } }
         #expect(reply(1)?["result"]?["serverInfo"]?["name"] == .string("metalflow"))
-        #expect(reply(2)?["result"]?["tools"]?.arrayValue?.count == 14)
+        #expect(reply(2)?["result"]?["tools"]?.arrayValue?.count == 20)
         #expect(reply(3)?["result"]?["isError"] == .bool(false))
         #expect(reply(3)?["result"]?["content"]?.arrayValue?.first?["text"] == .string("no runs"))
     }

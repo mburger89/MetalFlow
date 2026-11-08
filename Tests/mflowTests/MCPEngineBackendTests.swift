@@ -107,4 +107,21 @@ private final class Env: Sendable {
         #expect(cancelled.run?.status == "cancelled")
         await env.backend.shutdown()
     }
+
+    @Test func proposalsAreStoredListedWithdrawnAndNeverLaunchable() async throws {
+        let env = try await Env()
+        let flow = Flow(name: "Proposed one", nodes: [
+            Node(id: "repo", title: "Repo", kind: .repo(RepoConfig(mode: .exposed(default: nil))), position: Point(x: 0, y: 0)),
+            Node(id: "go", title: "Go", kind: .shell(ShellConfig(command: "echo")), position: Point(x: 0, y: 0)),
+        ], wires: [])
+        let p = try await env.backend.propose(flow, summary: "why", client: "claude-code")
+        #expect(p.riskyNodes == ["Go"] && p.client == "claude-code")
+        #expect(try await env.backend.listProposals().map(\.name) == ["Proposed one"])
+        #expect(!(try await env.backend.listFlows()).contains { $0.name == "Proposed one" })
+        await #expect(throws: (any Error).self) { _ = try await env.backend.launch(flow: "Proposed one", repo: env.repo.path, inputs: [:]) }
+        _ = try await env.backend.withdrawProposal("Proposed one")
+        #expect(try await env.backend.listProposals().isEmpty)
+        let (name, json) = try await env.backend.flowFile("Build a feature")
+        #expect(name == "Build a feature" && json.contains("\"formatVersion\" : 1"))
+    }
 }

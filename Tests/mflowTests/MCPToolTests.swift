@@ -51,13 +51,32 @@ private final class FakeBackend: MCPBackend, @unchecked Sendable {
     }
     func retry(_ runID: String, node: String) async throws -> ActionResult { record("retry \(runID) \(node)"); return ActionResult(message: "retrying", run: Self.run) }
     func diff(_ runID: String, lane: String) async throws -> String { record("diff \(runID) \(lane)"); return diffText }
+    var proposals: [ProposalSummary] = []
+    func flowFile(_ flow: String) async throws -> (name: String, json: String) {
+        record("flowFile \(flow)")
+        if flow == "missing" { throw CommandFailure(message: "no flow named 'missing' (and no such file)") }
+        return ("Fix", #"{"formatVersion":1,"flow":{"name":"Fix"}}"#)
+    }
+    func propose(_ flow: Flow, summary: String, client: String?) async throws -> ProposalSummary {
+        record("propose \(flow.name) | \(summary) | \(client ?? "-")")
+        return ProposalSummary(name: flow.name, slug: "x", summary: summary, client: client, proposedAt: "2026-01-01T00:00:00Z", path: "/p/x.flow",
+                               riskyNodes: NodeCatalog.riskyNodes(in: flow).map(\.title))
+    }
+    func listProposals() async throws -> [ProposalSummary] { record("listProposals"); return proposals }
+    func withdrawProposal(_ name: String) async throws -> String {
+        record("withdraw \(name)")
+        if name == "missing" { throw CommandFailure(message: "no proposal named 'missing'") }
+        return "withdrew the proposal '\(name)'"
+    }
     func wait(_ runID: String, timeoutSeconds: Int) async throws -> WaitResult {
         record("wait \(runID) \(timeoutSeconds)"); return WaitResult(run: Self.run, settled: waitSettled)
     }
 }
 
-private func call(_ backend: FakeBackend, _ tool: String, _ arguments: String = "{}") async throws -> JSON {
-    let server = MCPServer(name: "t", version: "1", tools: metalFlowTools(backend: backend), errorText: toolErrorText)
+private func call(_ backend: FakeBackend, _ tool: String, _ arguments: String = "{}", client: String? = nil) async throws -> JSON {
+    let name = ClientName()
+    name.value = client
+    let server = MCPServer(name: "t", version: "1", tools: metalFlowTools(backend: backend, clientName: { name.value }), client: name, errorText: toolErrorText)
     let request = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"\#(tool)","arguments":\#(arguments)}}"#
     let data = try #require(await server.handle(Data(request.utf8)))
     let response = try JSON.parse(data)
@@ -71,7 +90,8 @@ private func text(_ result: JSON) -> String { result["content"]?.arrayValue?.fir
     @Test func everyToolFromThePlanIsListedWithDescriptions() {
         let tools = metalFlowTools(backend: FakeBackend())
         #expect(tools.map(\.name) == ["list_flows", "list_runs", "get_run", "launch_run", "answer", "follow_up", "resume_run", "pick",
-                                      "keep_branch", "discard_run", "cancel_run", "retry_node", "get_diff", "wait_for_run"])
+                                      "keep_branch", "discard_run", "cancel_run", "retry_node", "get_diff", "wait_for_run",
+                                      "list_node_types", "get_flow", "validate_flow", "propose_flow", "list_proposals", "withdraw_proposal"])
         for tool in tools {
             #expect(tool.description.count > 40, "\(tool.name)")
             for (name, prop) in tool.inputSchema["properties"]?.objectValue ?? [:] {
@@ -81,8 +101,8 @@ private func text(_ result: JSON) -> String { result["content"]?.arrayValue?.fir
         func hint(_ n: String, _ key: String) -> Bool? {
             if case .bool(let b)? = tools.first { $0.name == n }?.annotations?[key] { return b } else { return nil }
         }
-        for n in ["list_flows", "list_runs", "get_run", "get_diff", "wait_for_run"] { #expect(hint(n, "readOnlyHint") == true, "\(n)") }
-        for n in ["discard_run", "cancel_run", "pick"] { #expect(hint(n, "destructiveHint") == true, "\(n)") }
+        for n in ["list_flows", "list_runs", "get_run", "get_diff", "wait_for_run", "list_node_types", "get_flow", "validate_flow", "list_proposals"] { #expect(hint(n, "readOnlyHint") == true, "\(n)") }
+        for n in ["discard_run", "cancel_run", "pick", "withdraw_proposal"] { #expect(hint(n, "destructiveHint") == true, "\(n)") }
     }
 
     @Test func listFlowsReturnsTextAndStructuredFlows() async throws {
@@ -193,5 +213,102 @@ private func text(_ result: JSON) -> String { result["content"]?.arrayValue?.fir
         #expect(text(big).hasSuffix("[diff truncated at 200 KB]"))
         b.diffText = ""
         #expect(text(try await call(b, "get_diff", #"{"run_id":"R1","lane":"a"}"#)) == "(no changes)")
+    }
+
+    // MARK: Flow authoring
+
+    private var goodFlow: String {
+        String(decoding: (try? FlowFile.encoded(BuiltinFlows.fixGitHubIssue)) ?? Data(), as: UTF8.self)
+    }
+
+    private func flowArgument(_ flow: String) -> String {
+        let escaped = JSON.string(flow).encoded()
+        return #"{"flow_json":\#(String(decoding: escaped, as: UTF8.self)),"summary":"Fixes issues"}"#
+    }
+
+    @Test func listNodeTypesDescribesEveryKindAndTheFlowFormat() async throws {
+        let r = try await call(FakeBackend(), "list_node_types")
+        let content = text(r)
+        for info in NodeCatalog.all {
+            #expect(content.contains("kind key: \(info.key))"), "\(info.key)")
+        }
+        #expect(content.contains("FLOW FORMAT") && content.contains("formatVersion"))
+        let types = try #require(r["structuredContent"]?["node_types"]?.arrayValue)
+        #expect(types.count == NodeCatalog.all.count)
+        let prompt = try #require(types.first { $0["key"] == .string("prompt") })
+        #expect(prompt["example_node"]?["kind"]?["prompt"]?["_0"]?["model"] == .string("opus"))
+        #expect(prompt["fields"]?.arrayValue?.contains { $0["name"] == .string("candidates") && $0["required"] == .bool(true) } == true)
+        #expect(r["structuredContent"]?["flow_guide"]?.stringValue?.contains("wires") == true)
+    }
+
+    @Test func getFlowReturnsTheFileJSON() async throws {
+        let b = FakeBackend()
+        let r = try await call(b, "get_flow", #"{"flow":"Fix"}"#)
+        #expect(text(r).contains("formatVersion") && r["structuredContent"]?["name"] == .string("Fix"))
+        #expect(b.calls == ["flowFile Fix"])
+        #expect(try await call(b, "get_flow", #"{"flow":"missing"}"#)["isError"] == .bool(true))
+    }
+
+    @Test func validateAcceptsAnObjectOrAString() async throws {
+        let b = FakeBackend()
+        let object = try await call(b, "validate_flow", #"{"flow_json":\#(goodFlow)}"#)
+        #expect(object["structuredContent"]?["ok"] == .bool(true) && text(object).hasPrefix("ok:"))
+        let string = try await call(b, "validate_flow", flowArgument(goodFlow))
+        #expect(string["structuredContent"]?["ok"] == .bool(true))
+        #expect(b.calls.isEmpty)
+    }
+
+    @Test func validateReportsProblemsWithTheNode() async throws {
+        var flow = BuiltinFlows.fixGitHubIssue
+        flow.wires.removeAll { $0.to == "gate" }
+        let json = String(decoding: try FlowFile.encoded(flow), as: UTF8.self)
+        let r = try await call(FakeBackend(), "validate_flow", #"{"flow_json":\#(json)}"#)
+        #expect(r["isError"] == .bool(false) && r["structuredContent"]?["ok"] == .bool(false))
+        // removing the wire into the gate leaves the judge without a fan-out upstream
+        let problem = try #require(r["structuredContent"]?["problems"]?.arrayValue?.first)
+        #expect(problem["node"]?.stringValue != nil && problem["message"]?.stringValue?.isEmpty == false)
+        #expect(text(r).hasPrefix("not valid:\n- ["))
+    }
+
+    @Test func validateNamesThePathOfADecodingError() async throws {
+        let r = try await call(FakeBackend(), "validate_flow", #"{"flow_json":{"name":"X","nodes":[{"id":"a","title":"A","kind":{"shell":{"_0":{}}},"position":{"x":0,"y":0}}],"wires":[]}}"#)
+        #expect(r["structuredContent"]?["ok"] == .bool(false))
+        #expect(text(r).contains("nodes[0].kind.shell._0"))
+    }
+
+    @Test func proposeRefusesAnInvalidFlowAndNeverCallsTheBackend() async throws {
+        let b = FakeBackend()
+        let r = try await call(b, "propose_flow", #"{"flow_json":{"name":"X","nodes":[],"wires":[{"from":"a","to":"b","input":"x"}]},"summary":"s"}"#)
+        #expect(r["isError"] == .bool(true) && text(r).hasPrefix("not proposed"))
+        #expect(b.calls.isEmpty)
+    }
+
+    @Test func proposeStoresAValidFlowWithTheClientNameAndWarnsAboutRiskyNodes() async throws {
+        let b = FakeBackend()
+        let r = try await call(b, "propose_flow", #"{"flow_json":\#(goodFlow),"summary":"Fixes issues"}"#, client: "claude-code")
+        #expect(b.calls == ["propose Fix GitHub issue | Fixes issues | claude-code"])
+        #expect(r["isError"] == .bool(false))
+        #expect(text(r).contains("cannot run yet") && text(r).contains("swift test"))
+        #expect(r["structuredContent"]?["risky_nodes"]?.arrayValue == [.string("swift test")])
+        #expect(r["structuredContent"]?["client"] == .string("claude-code"))
+    }
+
+    @Test func listAndWithdrawProposals() async throws {
+        let b = FakeBackend()
+        #expect(text(try await call(b, "list_proposals")) == "no pending proposals")
+        b.proposals = [ProposalSummary(name: "Mine", slug: "mine", summary: "does x", client: "c", proposedAt: "t", path: "/p", riskyNodes: [])]
+        let r = try await call(b, "list_proposals")
+        #expect(text(r) == "Mine  proposed by c: does x")
+        #expect(r["structuredContent"]?["proposals"]?.arrayValue?.count == 1)
+        #expect(text(try await call(b, "withdraw_proposal", #"{"name":"Mine"}"#)) == "withdrew the proposal 'Mine'")
+        #expect(try await call(b, "withdraw_proposal", #"{"name":"missing"}"#)["isError"] == .bool(true))
+    }
+
+    @Test func theWorkflowIsSpelledOutInTheDescriptions() {
+        let tools = metalFlowTools(backend: FakeBackend())
+        for name in ["list_node_types", "validate_flow", "propose_flow"] {
+            let d = tools.first { $0.name == name }?.description ?? ""
+            #expect(d.contains("list_node_types") && d.contains("validate_flow") && d.contains("propose_flow") && d.contains("approves"), "\(name)")
+        }
     }
 }

@@ -69,7 +69,7 @@ func serveLines(from input: Int32, server: MCPServer, writer: MessageWriter, pen
 let mcpInstructions = """
 MetalFlow runs multi-step agent flows on a git repository: several candidate solutions in parallel lanes, checked \
 by gates, then one is picked. Use list_flows to see what can run, launch_run to start one, wait_for_run to watch it, \
-and get_run to see what it needs from you. When a run needs you it is waiting for an answer (answer) or a winner \
+and get_run to see what it needs from you. To create a flow, read list_node_types, check your draft with validate_flow and hand it over with propose_flow; a person approves it in the MetalFlow app before it can run. When a run needs you it is waiting for an answer (answer) or a winner \
 (get_diff, then pick or keep_branch). Runs advance only while this server is alive.
 """
 
@@ -83,9 +83,10 @@ func runMCPServer() async -> Int32 {
         let engine = await makeEngine(store: store, runner: runner, resolver: resolver)
         _ = try await engine.restore()
         let backend = EngineBackend(engine: engine, store: store, runner: runner)
+        let client = ClientName()
         let server = MCPServer(
             name: "metalflow", version: "0.1.0", instructions: mcpInstructions,
-            tools: metalFlowTools(backend: backend), errorText: toolErrorText)
+            tools: metalFlowTools(backend: backend, clientName: { client.value }), client: client, errorText: toolErrorText)
         let writer = MessageWriter(fd: STDOUT_FILENO)
         let pending = PendingRequests()
 

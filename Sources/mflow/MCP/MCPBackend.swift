@@ -148,6 +148,20 @@ struct FlowSummary: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey { case name, location, path, needsRepo = "needs_repo", inputs, problem }
 }
 
+/// A flow a model proposed, waiting for a person to approve it in the app.
+struct ProposalSummary: Codable, Sendable, Equatable {
+    var name: String
+    var slug: String
+    var summary: String
+    var client: String?
+    var proposedAt: String
+    var path: String
+    /// Titles of the Shell, Gate and Open PR nodes, which act on the machine or outside it.
+    var riskyNodes: [String]
+
+    enum CodingKeys: String, CodingKey { case name, slug, summary, client, proposedAt = "proposed_at", path, riskyNodes = "risky_nodes" }
+}
+
 /// What a tool that changes a run reports.
 struct ActionResult: Sendable, Equatable {
     var message: String
@@ -177,6 +191,12 @@ protocol MCPBackend: Sendable {
     func cancel(_ runID: String) async throws -> ActionResult
     func retry(_ runID: String, node: String) async throws -> ActionResult
     func diff(_ runID: String, lane: String) async throws -> String
+    /// The flow as the file holds it (pretty JSON), for a flow in the catalog named by name or file path.
+    func flowFile(_ flow: String) async throws -> (name: String, json: String)
+    func propose(_ flow: Flow, summary: String, client: String?) async throws -> ProposalSummary
+    func listProposals() async throws -> [ProposalSummary]
+    /// Removes a pending proposal by flow name or slug.
+    func withdrawProposal(_ name: String) async throws -> String
     /// Blocks until the run settles or `timeoutSeconds` pass.
     func wait(_ runID: String, timeoutSeconds: Int) async throws -> WaitResult
 }

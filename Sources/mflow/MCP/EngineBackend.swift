@@ -68,6 +68,35 @@ actor EngineBackend: MCPBackend {
         return await engine.laneDiff(id, lane: lane)
     }
 
+    // MARK: - Flow authoring
+
+    func flowFile(_ flowArgument: String) async throws -> (name: String, json: String) {
+        let (flow, _) = try selectFlow(flowArgument: flowArgument, cwdRepo: nil, library: store.flowsDirectory, repos: store.knownRepos())
+        return (flow.name, String(decoding: try FlowFile.encoded(flow), as: UTF8.self))
+    }
+
+    func propose(_ flow: Flow, summary: String, client: String?) async throws -> ProposalSummary {
+        try requireRunning()
+        return Self.summary(try store.proposals.propose(flow, summary: summary, client: client), flow: flow)
+    }
+
+    func listProposals() async throws -> [ProposalSummary] {
+        store.proposals.list().map { Self.summary($0, flow: try? FlowFile.load(from: $0.file)) }
+    }
+
+    func withdrawProposal(_ name: String) async throws -> String {
+        guard let proposal = store.proposals.find(name) else { throw CommandFailure(message: "no proposal named '\(name)'") }
+        try store.proposals.remove(proposal)
+        return "withdrew the proposal '\(proposal.flowName)'"
+    }
+
+    private static func summary(_ p: Proposal, flow: Flow?) -> ProposalSummary {
+        ProposalSummary(
+            name: p.flowName, slug: p.slug, summary: p.summary, client: p.client,
+            proposedAt: ISO8601DateFormatter().string(from: p.proposedAt), path: p.file.path,
+            riskyNodes: flow.map { NodeCatalog.riskyNodes(in: $0).map(\.title) } ?? [])
+    }
+
     // MARK: - Starting work
 
     func launch(flow flowArgument: String, repo: String?, inputs: [String: String]) async throws -> ActionResult {

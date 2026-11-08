@@ -1,5 +1,15 @@
 import Foundation
+import os
 import MetalFlowCore
+
+/// The name an MCP client gave in `initialize`.
+final class ClientName: Sendable {
+    private let name = OSAllocatedUnfairLock<String?>(initialState: nil)
+    var value: String? {
+        get { name.withLock { $0 } }
+        set { name.withLock { $0 = newValue } }
+    }
+}
 
 /// What a tool returns: a readable text, optional structured data, and whether it is a domain failure.
 struct ToolResult: Sendable {
@@ -36,13 +46,16 @@ final class MCPServer: Sendable {
     let tools: [MCPTool]
     /// The text of a tool result for an error a handler threw.
     let errorText: @Sendable (Error) -> String
+    /// Where the client's name from `initialize`'s `clientInfo` is kept, for tools that record who asked.
+    let client: ClientName
 
-    init(name: String, version: String, instructions: String? = nil, tools: [MCPTool],
+    init(name: String, version: String, instructions: String? = nil, tools: [MCPTool], client: ClientName = ClientName(),
          errorText: @escaping @Sendable (Error) -> String = { $0.localizedDescription }) {
         self.name = name
         self.version = version
         self.instructions = instructions
         self.tools = tools
+        self.client = client
         self.errorText = errorText
     }
 
@@ -82,6 +95,7 @@ final class MCPServer: Sendable {
 
     private func initialize(_ params: JSON?) throws -> JSON {
         guard case .object(let p)? = params else { throw InvalidParams(message: "initialize needs params") }
+        if let name = p["clientInfo"]?["name"]?.stringValue, !name.isEmpty { client.value = name }
         let requested = p["protocolVersion"]?.stringValue
         let version = requested.flatMap { Self.supportedVersions.contains($0) ? $0 : nil } ?? Self.latestVersion
         var result: [String: JSON] = [
