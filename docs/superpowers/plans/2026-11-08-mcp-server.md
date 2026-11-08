@@ -80,6 +80,33 @@
 - [ ] README section (decision 12).
 - [ ] Full suite green. Commit.
 
-## Task 4 (controller): live check
+## Added 2026-11-08: node catalog and proposed flows
+
+The user asked that an LLM using the server can list the available nodes and generate flows for a human to review. Planner's calls:
+
+13. **One node catalog in Core.** Add `NodeCatalog` in `Sources/MetalFlowCore/Graph/NodeCatalog.swift`. For every `NodeKind` case it gives the kind's file key (`prompt`, `shell`, …), a title, a one-paragraph description written for a model (what it does, which inputs and outputs it has, where it may go: in lanes or not, how many per flow), its config fields (name, type, required, default, meaning), and one complete example node in the exact flow-file JSON shape. Keep it next to `NodeKind`, with a test that fails when a `NodeKind` case has no catalog entry: switch over a sample of every case, so adding a kind without a catalog entry won't compile. The Studio palette keeps its own labels; don't touch it in this task.
+14. **Flows are authored in the native file format.** It's the same JSON that `FlowFile.save` writes, including the `{"prompt":{"_0":{…}}}` shape, so there's one schema and no translation layer. `list_node_types` returns the catalog. `get_flow(flow)` returns any catalog flow's file JSON to use as a worked example. There's also a top-level flow-shape description: name, nodes, wires, inputs, notes, and how templates like `{{issue}}` and upstream outputs work. Read `Template.swift` and the built-ins to describe these exactly.
+15. **`validate_flow(flow_json)`** decodes and runs `Flow.validate()`. It returns `ok`, or every problem it can find, each with the `message(for:)` text and the node id. Decoding errors name the JSON path. If `validate()` only reports the first error, report that one; don't rewrite validation.
+16. **Generated flows are proposals, never live.** `propose_flow(flow_json, summary)` validates first and refuses an invalid flow, returning the problems. A valid flow is written to `<store>/proposed/<slug>.flow`, using `FlowCatalog.newFileURL`/`slug`, plus a sidecar `<slug>.proposal.json` holding `summary`, the client's name (from `initialize`'s `clientInfo.name`) and the time. Proposing again with the same flow name replaces that proposal, so a model can revise. Proposed flows are **not** in `FlowCatalog.entries`, so neither `launch_run` nor the app can run one until a human approves it. `list_proposals` and `withdraw_proposal(name)` round this out.
+17. **Human review happens in Studio.** Studio gets a "Proposed" group in its flow list (or the same place library flows are listed; follow the existing UI). Opening a proposal shows the flow on the canvas with a banner: "Proposed by <client>: <summary>", plus **Approve** and **Reject**. The banner warns, listing the nodes by title, when the flow contains Shell, Gate, Open PR or MCP Tool nodes, since those act on the machine or outside it. The human may edit before approving. Approve saves the flow into the library through the existing save path (`prepareForSave`, `UniqueIdentifiers.dedupe` on clashes) and deletes the proposal files. Reject deletes them. MetalUI gaps go to the MetalUI session; don't patch MetalUI.
+
+## Task 4: Node catalog and flow authoring tools
+
+**Files:** `Sources/MetalFlowCore/Graph/NodeCatalog.swift`, `Sources/MetalFlowCore/Graph/FlowProposals.swift` (store paths, write/list/withdraw/approve/reject, sidecar Codable), the mflow tools (`list_node_types`, `get_flow`, `validate_flow`, `propose_flow`, `list_proposals`, `withdraw_proposal`), and tests in Core and mflow.
+
+- [ ] Decisions 13–16. The tool descriptions must tell the model the workflow: read `list_node_types` and an example with `get_flow`, then `validate_flow`, then `propose_flow`; a human approves it in the MetalFlow app before it can run.
+- [ ] Core tests: every built-in flow round-trips through the catalog examples' shape, i.e. each catalog example decodes as a `Node`; propose, revise, list, withdraw, approve and reject on a temp store; and a proposal isn't listed by `FlowCatalog.entries`.
+- [ ] mflow tests through the fake backend for the new tools.
+- [ ] Full suite green. Commit.
+
+## Task 5: Review proposals in Studio
+
+**Files:** the Studio flow list and loading (`AppModel+Studio.swift`, `StudioView.swift`, `FlowDraft.swift`), a banner view, and Kit tests.
+
+- [ ] Decision 17. Proposals are discovered with the same polling or refresh the flow list already uses. A proposal written while the app is open appears without a relaunch.
+- [ ] Kit tests: a proposal shows up, the banner text and warning list are right, Approve lands the flow in the library and removes the proposal, Reject removes it, and editing then approving saves the edits.
+- [ ] Full suite green. Commit.
+
+## Task 6 (controller): live check
 
 Register the server with `claude` in a throwaway config (`claude -p --mcp-config <file>` with the built `mflow mcp`), using a temp `METALFLOW_HOME` and a cheap model copy of a flow against the `mburger89/metalflow-e2e` repo. The check: list the flows, launch, wait, answer or pick if asked, and confirm with `mflow show`. Write `docs/notes/e2e-2026-11-08-mcp.md`. Budget about $1.

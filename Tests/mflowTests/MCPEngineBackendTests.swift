@@ -1,0 +1,110 @@
+import Foundation
+import Testing
+import MetalFlowCore
+@testable import mflow
+
+private struct NoAgent: AgentSession {
+    func run(_ r: AgentRequest) -> AsyncThrowingStream<AgentEvent, Error> {
+        AsyncThrowingStream { $0.finish(throwing: CommandFailure(message: "no agent in this test")) }
+    }
+}
+
+private final class Env: Sendable {
+    let root: URL
+    let repo: URL
+    let store: RunStore
+    let backend: EngineBackend
+
+    init() async throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("mflow-mcp-\(UUID().uuidString)").resolvingSymlinksInPath()
+        let repo = root.appendingPathComponent("repo")
+        self.root = root
+        self.repo = repo
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        func git(_ args: String...) throws {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            p.arguments = ["-C", repo.path] + args
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try p.run()
+            p.waitUntilExit()
+        }
+        try git("init", "-b", "main")
+        try git("config", "user.name", "T")
+        try git("config", "user.email", "t@example.com")
+        try git("config", "commit.gpgsign", "false")
+        try "hi\n".write(to: repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        try git("add", "-A")
+        try git("commit", "-m", "initial")
+
+        let store = RunStore(root: root.appendingPathComponent("store"))
+        self.store = store
+        let runner = ProcessRunner(resolver: ExecutableResolver())
+        let engine = RunEngine(store: store, runner: runner, agent: NoAgent(), issues: GitHubIssues(runner: runner), maxSessions: 2)
+        _ = try await engine.restore()
+        backend = EngineBackend(engine: engine, store: store, runner: runner)
+
+        let flow = Flow(name: "Tiny", nodes: [
+            Node(id: "repo", title: "Repo", kind: .repo(RepoConfig(mode: .exposed(default: nil))), position: Point(x: 0, y: 0)),
+            Node(id: "hello", title: "Hello", kind: .shell(ShellConfig(command: "echo hello")), position: Point(x: 0, y: 0)),
+        ], wires: [])
+        try FlowFile.save(flow, to: store.flowsDirectory.appendingPathComponent("tiny.flow"))
+    }
+
+    deinit { try? FileManager.default.removeItem(at: root) }
+}
+
+@Suite struct MCPEngineBackendTests {
+    @Test func launchesATinyFlowWaitsForItAndShowsIt() async throws {
+        let env = try await Env()
+        let flows = try await env.backend.listFlows()
+        let tiny = try #require(flows.first { $0.name == "Tiny" })
+        #expect(tiny.location == "library" && tiny.needsRepo)
+
+        let started = try await env.backend.launch(flow: "tiny", repo: env.repo.path, inputs: [:])
+        let id = try #require(started.run?.id)
+        let waited = try await env.backend.wait(id, timeoutSeconds: 30)
+        #expect(waited.settled)
+        #expect(waited.run.status == "completed", "\(waited.run.statusText)")
+        #expect(waited.run.nodes.contains { $0.key == "hello" && $0.state == "succeeded" })
+
+        let shown = try await env.backend.getRun(id)
+        #expect(shown.id == id && shown.status == "completed" && !shown.runningElsewhere)
+        let listed = try await env.backend.listRuns(status: "completed")
+        #expect(listed.map(\.id) == [id])
+        #expect(try await env.backend.listRuns(status: "failed").isEmpty)
+        await env.backend.shutdown()
+    }
+
+    @Test func aFlowThatNeedsARepoFailsWithoutOne() async throws {
+        let env = try await Env()
+        await #expect(throws: (any Error).self) { _ = try await env.backend.launch(flow: "tiny", repo: nil, inputs: [:]) }
+    }
+
+    @Test func cancelOfAFinishedRunAndUnknownRunsAreErrors() async throws {
+        let env = try await Env()
+        let started = try await env.backend.launch(flow: "tiny", repo: env.repo.path, inputs: [:])
+        let id = try #require(started.run?.id)
+        _ = try await env.backend.wait(id, timeoutSeconds: 30)
+        await #expect(throws: (any Error).self) { _ = try await env.backend.cancel(id) }
+        await #expect(throws: (any Error).self) { _ = try await env.backend.getRun(UUID().uuidString) }
+        await #expect(throws: (any Error).self) { _ = try await env.backend.getRun("not-an-id") }
+    }
+
+    @Test func waitTimesOutOnARunThatNeedsNoOne() async throws {
+        let env = try await Env()
+        let slow = Flow(name: "Slow", nodes: [
+            Node(id: "repo", title: "Repo", kind: .repo(RepoConfig(mode: .exposed(default: nil))), position: Point(x: 0, y: 0)),
+            Node(id: "nap", title: "Nap", kind: .shell(ShellConfig(command: "sleep 30")), position: Point(x: 0, y: 0)),
+        ], wires: [])
+        try FlowFile.save(slow, to: env.store.flowsDirectory.appendingPathComponent("slow.flow"))
+        let started = try await env.backend.launch(flow: "slow", repo: env.repo.path, inputs: [:])
+        let id = try #require(started.run?.id)
+        let waited = try await env.backend.wait(id, timeoutSeconds: 1)
+        #expect(!waited.settled && waited.run.status == "running")
+        let cancelled = try await env.backend.cancel(id)
+        #expect(cancelled.run?.status == "cancelled")
+        await env.backend.shutdown()
+    }
+}

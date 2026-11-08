@@ -296,6 +296,29 @@ func storeRoot() -> URL {
     return RunStore.defaultRoot
 }
 
+/// The engine every command and the MCP server use: Claude plus local sessions, the settings' session limit, and the
+/// user's PATH for shell nodes. The caller runs `restore()`.
+func makeEngine(store: RunStore, runner: any CommandRunner, resolver: ExecutableResolver) async -> RunEngine {
+    let path = await resolver.searchPath().joined(separator: ":")
+    return RunEngine(
+        store: store, runner: runner,
+        agent: AgentRouter(
+            claude: ClaudeCLI(runner: runner),
+            local: LocalAgentSession(
+                client: URLSessionChatClient(),
+                transcripts: LocalTranscriptStore(directory: storeRoot().appendingPathComponent("local-sessions")))),
+        issues: GitHubIssues(runner: runner), maxSessions: store.settings().maxSessions,
+        shellEnvironment: ["PATH": path])
+}
+
+/// The text of a tool error: what `failureReport` prints, without the "mflow: " prefix and the usage text.
+func toolErrorText(_ error: Error) -> String {
+    var message = failureReport(error).message
+    if message.hasPrefix("mflow: ") { message.removeFirst("mflow: ".count) }
+    if let usage = message.range(of: "\n\nusage:", options: .literal) { message = String(message[..<usage.lowerBound]) }
+    return message
+}
+
 func parseRunID(_ s: String) throws -> RunID {
     guard UUID(uuidString: s) != nil else { throw CommandFailure(message: "'\(s)' is not a run id") }
     return RunID(rawValue: s.uppercased())

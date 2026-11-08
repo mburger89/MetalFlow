@@ -27,17 +27,8 @@ func run() async -> Int32 {
             return 0
         }
 
-        let path = await resolver.searchPath().joined(separator: ":")
         let store = RunStore(root: storeRoot())
-        let engine = RunEngine(
-            store: store, runner: runner,
-            agent: AgentRouter(
-                claude: ClaudeCLI(runner: runner),
-                local: LocalAgentSession(
-                    client: URLSessionChatClient(),
-                    transcripts: LocalTranscriptStore(directory: storeRoot().appendingPathComponent("local-sessions")))),
-            issues: GitHubIssues(runner: runner), maxSessions: store.settings().maxSessions,
-            shellEnvironment: ["PATH": path])
+        let engine = await makeEngine(store: store, runner: runner, resolver: resolver)
         let runs = try await engine.restore()
 
         switch command {

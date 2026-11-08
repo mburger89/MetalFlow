@@ -1,4 +1,5 @@
 import Foundation
+import MetalFlowCore
 import Testing
 @testable import mflow
 
@@ -139,5 +140,21 @@ private func send(_ s: MCPServer, _ json: String) async throws -> JSON? {
     @Test func responsesAreSingleLine() async throws {
         let data = try #require(await server().handle(Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"a\nb"}}}"#.utf8)))
         #expect(!data.contains(UInt8(ascii: "\n")))
+    }
+}
+
+@Suite struct LineFramingTests {
+    @Test func splitsLinesAcrossChunksAndDropsBlankOnes() {
+        var framing = LineFraming()
+        #expect(framing.append(Data("{\"a\":1}\n{\"b\"".utf8)).map { String(decoding: $0, as: UTF8.self) } == ["{\"a\":1}"])
+        #expect(framing.append(Data(":2}\r\n\n".utf8)).map { String(decoding: $0, as: UTF8.self) } == ["{\"b\":2}"])
+        #expect(framing.finish() == nil)
+    }
+
+    @Test func finishReturnsAnUnterminatedLastMessage() {
+        var framing = LineFraming()
+        _ = framing.append(Data("{\"a\":1}".utf8))
+        #expect(framing.finish().map { String(decoding: $0, as: UTF8.self) } == "{\"a\":1}")
+        #expect(LineFraming.frame(Data("x".utf8)) == Data("x\n".utf8))
     }
 }

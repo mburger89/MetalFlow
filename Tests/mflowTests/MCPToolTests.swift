@@ -1,0 +1,197 @@
+import Foundation
+import Testing
+import MetalFlowCore
+@testable import mflow
+
+/// Records every call and returns canned results.
+private final class FakeBackend: MCPBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls: [String] = []
+    var calls: [String] { lock.withLock { _calls } }
+    private func record(_ s: String) { lock.withLock { _calls.append(s) } }
+
+    static let run = RunSnapshot(
+        id: "R1", title: "Fix #7", status: "needs_you", statusText: "needs you", flow: "Fix", repo: "/repo",
+        createdAt: "2026-01-01T00:00:00Z", nodes: [NodeSnapshot(key: "pick", kind: "pick", state: "needs_you", needsYou: "pick a winner", costUSD: 0.5)],
+        lanes: [LaneSnapshot(id: "a", gatePassed: true, reviewPassed: nil)], recommendation: "a", totalCostUSD: 0.5,
+        summary: ["R1  needs you  Fix #7"])
+    var diffText = "diff --git a b"
+    var pickResult = ActionResult(message: "merged as abc", run: FakeBackend.run)
+    var waitSettled = true
+
+    func listFlows() async throws -> [FlowSummary] {
+        record("listFlows")
+        return [FlowSummary(name: "Fix", location: "built-in", needsRepo: true, inputs: [FlowInputSummary(name: "issue", label: "issue", required: true)])]
+    }
+    func listRuns(status: String?) async throws -> [RunSnapshot] { record("listRuns \(status ?? "-")"); return [Self.run] }
+    func getRun(_ runID: String) async throws -> RunSnapshot {
+        record("getRun \(runID)")
+        if runID == "missing" { throw CommandFailure(message: "no run missing") }
+        return Self.run
+    }
+    func launch(flow: String, repo: String?, inputs: [String: String]) async throws -> ActionResult {
+        record("launch \(flow) \(repo ?? "-") \(inputs.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" })")
+        return ActionResult(message: "started run R1", run: Self.run)
+    }
+    func answer(_ runID: String, node: String, reply: String, allowTools: [String]) async throws -> ActionResult {
+        record("answer \(runID) \(node) \(reply) \(allowTools)"); return ActionResult(message: "answered", run: Self.run)
+    }
+    func followUp(_ runID: String, node: String, message: String) async throws -> ActionResult {
+        record("followUp \(runID) \(node) \(message)"); return ActionResult(message: "sent", run: Self.run)
+    }
+    func resume(_ runID: String) async throws -> ActionResult { record("resume \(runID)"); return ActionResult(message: "resumed", run: Self.run) }
+    func pick(_ runID: String, lane: String) async throws -> ActionResult { record("pick \(runID) \(lane)"); return pickResult }
+    func keepBranch(_ runID: String, lane: String, name: String) async throws -> ActionResult {
+        record("keepBranch \(runID) \(lane) \(name)"); return ActionResult(message: "kept branch \(name)", run: Self.run)
+    }
+    func discard(_ runID: String) async throws -> ActionResult { record("discard \(runID)"); return ActionResult(message: "discarded", run: nil) }
+    func cancel(_ runID: String) async throws -> ActionResult {
+        record("cancel \(runID)")
+        throw CommandFailure(message: "run \(runID) is not running in this server, so it cannot be cancelled here")
+    }
+    func retry(_ runID: String, node: String) async throws -> ActionResult { record("retry \(runID) \(node)"); return ActionResult(message: "retrying", run: Self.run) }
+    func diff(_ runID: String, lane: String) async throws -> String { record("diff \(runID) \(lane)"); return diffText }
+    func wait(_ runID: String, timeoutSeconds: Int) async throws -> WaitResult {
+        record("wait \(runID) \(timeoutSeconds)"); return WaitResult(run: Self.run, settled: waitSettled)
+    }
+}
+
+private func call(_ backend: FakeBackend, _ tool: String, _ arguments: String = "{}") async throws -> JSON {
+    let server = MCPServer(name: "t", version: "1", tools: metalFlowTools(backend: backend), errorText: toolErrorText)
+    let request = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"\#(tool)","arguments":\#(arguments)}}"#
+    let data = try #require(await server.handle(Data(request.utf8)))
+    let response = try JSON.parse(data)
+    if let error = response["error"] { Issue.record("protocol error \(error)") }
+    return try #require(response["result"])
+}
+
+private func text(_ result: JSON) -> String { result["content"]?.arrayValue?.first?["text"]?.stringValue ?? "" }
+
+@Suite struct MCPToolTests {
+    @Test func everyToolFromThePlanIsListedWithDescriptions() {
+        let tools = metalFlowTools(backend: FakeBackend())
+        #expect(tools.map(\.name) == ["list_flows", "list_runs", "get_run", "launch_run", "answer", "follow_up", "resume_run", "pick",
+                                      "keep_branch", "discard_run", "cancel_run", "retry_node", "get_diff", "wait_for_run"])
+        for tool in tools {
+            #expect(tool.description.count > 40, "\(tool.name)")
+            for (name, prop) in tool.inputSchema["properties"]?.objectValue ?? [:] {
+                #expect(prop["description"]?.stringValue?.isEmpty == false, "\(tool.name).\(name) needs a description")
+            }
+        }
+        func hint(_ n: String, _ key: String) -> Bool? {
+            if case .bool(let b)? = tools.first { $0.name == n }?.annotations?[key] { return b } else { return nil }
+        }
+        for n in ["list_flows", "list_runs", "get_run", "get_diff", "wait_for_run"] { #expect(hint(n, "readOnlyHint") == true, "\(n)") }
+        for n in ["discard_run", "cancel_run", "pick"] { #expect(hint(n, "destructiveHint") == true, "\(n)") }
+    }
+
+    @Test func listFlowsReturnsTextAndStructuredFlows() async throws {
+        let r = try await call(FakeBackend(), "list_flows")
+        #expect(text(r).contains("Fix  [built-in]  needs repo  inputs: issue*"))
+        let flow = try #require(r["structuredContent"]?["flows"]?.arrayValue?.first)
+        #expect(flow["name"] == .string("Fix") && flow["needs_repo"] == .bool(true))
+        #expect(flow["inputs"]?.arrayValue?.first?["required"] == .bool(true))
+    }
+
+    @Test func listRunsPassesTheStatusFilter() async throws {
+        let b = FakeBackend()
+        let r = try await call(b, "list_runs", #"{"status":"needs_you"}"#)
+        #expect(b.calls == ["listRuns needs_you"])
+        #expect(text(r) == "R1  needs you  Fix #7")
+        #expect(r["structuredContent"]?["runs"]?.arrayValue?.count == 1)
+        let bad = try await call(b, "list_runs", #"{"status":"weird"}"#)
+        #expect(bad["isError"] == .bool(true))
+    }
+
+    @Test func getRunShowsTheSummaryAndTheSnapshot() async throws {
+        let r = try await call(FakeBackend(), "get_run", #"{"run_id":"R1"}"#)
+        #expect(text(r) == "R1  needs you  Fix #7")
+        let s = try #require(r["structuredContent"])
+        #expect(s["id"] == .string("R1") && s["status"] == .string("needs_you") && s["running_elsewhere"] == .bool(false))
+        #expect(s["nodes"]?.arrayValue?.first?["needs_you"] == .string("pick a winner"))
+        #expect(s["lanes"]?.arrayValue?.first?["gate_passed"] == .bool(true))
+        #expect(s["lanes"]?.arrayValue?.first?["review_passed"] == nil)
+        #expect(s["total_cost_usd"] == .double(0.5))
+    }
+
+    @Test func aDomainFailureIsAToolError() async throws {
+        let r = try await call(FakeBackend(), "get_run", #"{"run_id":"missing"}"#)
+        #expect(r["isError"] == .bool(true) && text(r) == "no run missing")
+    }
+
+    @Test func launchMapsFlowRepoAndInputs() async throws {
+        let b = FakeBackend()
+        let r = try await call(b, "launch_run", #"{"flow":"Fix GitHub issue","repo":"/r","inputs":{"issue":"7"}}"#)
+        #expect(b.calls == ["launch Fix GitHub issue /r [\"issue=7\"]"])
+        #expect(text(r).hasPrefix("started run R1\n"))
+        #expect(r["structuredContent"]?["message"] == .string("started run R1"))
+        _ = try await call(b, "launch_run", #"{"flow":"x"}"#)
+        #expect(b.calls.last == "launch x - []")
+        let bad = try await call(b, "launch_run", #"{"flow":"x","inputs":{"n":3}}"#)
+        #expect(bad["isError"] == .bool(true))
+    }
+
+    @Test func runActionsMapTheirArguments() async throws {
+        let b = FakeBackend()
+        _ = try await call(b, "answer", #"{"run_id":"R1","node":"plan","reply":"yes","allow_tools":["Bash"]}"#)
+        _ = try await call(b, "answer", #"{"run_id":"R1","node":"plan","reply":"no"}"#)
+        _ = try await call(b, "follow_up", #"{"run_id":"R1","node":"implement@a","message":"more"}"#)
+        _ = try await call(b, "resume_run", #"{"run_id":"R1"}"#)
+        _ = try await call(b, "keep_branch", #"{"run_id":"R1","lane":"b","name":"keep-b"}"#)
+        _ = try await call(b, "discard_run", #"{"run_id":"R1"}"#)
+        _ = try await call(b, "retry_node", #"{"run_id":"R1","node":"gate@a"}"#)
+        #expect(b.calls == ["answer R1 plan yes [\"Bash\"]", "answer R1 plan no []", "followUp R1 implement@a more", "resume R1",
+                            "keepBranch R1 b keep-b", "discard R1", "retry R1 gate@a"])
+    }
+
+    @Test func discardWithoutARunStillReports() async throws {
+        let r = try await call(FakeBackend(), "discard_run", #"{"run_id":"R1"}"#)
+        #expect(text(r) == "discarded" && r["isError"] == .bool(false))
+    }
+
+    @Test func pickReportsAMergeAndAFailedMerge() async throws {
+        let b = FakeBackend()
+        let ok = try await call(b, "pick", #"{"run_id":"R1","lane":"a"}"#)
+        #expect(ok["isError"] == .bool(false) && text(ok).hasPrefix("merged as abc"))
+        b.pickResult = ActionResult(message: "not merged: conflicts in a.txt", run: FakeBackend.run, isError: true)
+        let bad = try await call(b, "pick", #"{"run_id":"R1","lane":"a"}"#)
+        #expect(bad["isError"] == .bool(true) && text(bad).contains("conflicts in a.txt"))
+    }
+
+    @Test func waitClampsTheTimeout() async throws {
+        let b = FakeBackend()
+        _ = try await call(b, "wait_for_run", #"{"run_id":"R1"}"#)
+        _ = try await call(b, "wait_for_run", #"{"run_id":"R1","timeout_seconds":0}"#)
+        _ = try await call(b, "wait_for_run", #"{"run_id":"R1","timeout_seconds":-5}"#)
+        _ = try await call(b, "wait_for_run", #"{"run_id":"R1","timeout_seconds":5000}"#)
+        _ = try await call(b, "wait_for_run", #"{"run_id":"R1","timeout_seconds":30}"#)
+        #expect(b.calls == ["wait R1 120", "wait R1 1", "wait R1 1", "wait R1 600", "wait R1 30"])
+    }
+
+    @Test func waitReportsSettledOrNot() async throws {
+        let b = FakeBackend()
+        let settled = try await call(b, "wait_for_run", #"{"run_id":"R1"}"#)
+        #expect(settled["structuredContent"]?["settled"] == .bool(true) && text(settled).hasPrefix("settled\n"))
+        b.waitSettled = false
+        let waiting = try await call(b, "wait_for_run", #"{"run_id":"R1","timeout_seconds":2}"#)
+        #expect(waiting["structuredContent"]?["settled"] == .bool(false) && text(waiting).contains("still running after 2 s"))
+    }
+
+    @Test func cancelOfARunNotDrivenHereIsAToolError() async throws {
+        let r = try await call(FakeBackend(), "cancel_run", #"{"run_id":"R1"}"#)
+        #expect(r["isError"] == .bool(true) && text(r).contains("not running in this server"))
+    }
+
+    @Test func diffIsReturnedAndLongOnesAreTruncated() async throws {
+        let b = FakeBackend()
+        let small = try await call(b, "get_diff", #"{"run_id":"R1","lane":"a"}"#)
+        #expect(text(small) == "diff --git a b" && small["structuredContent"]?["truncated"] == .bool(false))
+        b.diffText = String(repeating: "é", count: 150_000)  // 300 000 bytes
+        let big = try await call(b, "get_diff", #"{"run_id":"R1","lane":"a"}"#)
+        #expect(big["structuredContent"]?["truncated"] == .bool(true))
+        #expect(big["structuredContent"]?["diff"]?.stringValue?.utf8.count == 200_000)
+        #expect(text(big).hasSuffix("[diff truncated at 200 KB]"))
+        b.diffText = ""
+        #expect(text(try await call(b, "get_diff", #"{"run_id":"R1","lane":"a"}"#)) == "(no changes)")
+    }
+}

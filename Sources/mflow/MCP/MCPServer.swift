@@ -1,4 +1,5 @@
 import Foundation
+import MetalFlowCore
 
 /// What a tool returns: a readable text, optional structured data, and whether it is a domain failure.
 struct ToolResult: Sendable {
