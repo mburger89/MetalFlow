@@ -5,6 +5,12 @@ import MetalUI
 /// The models a prompt, judge or candidate can use.
 let inspectorModels = ["opus", "sonnet", "haiku"]
 
+/// Picker tag of the "Local model…" entry.
+let localModelTag = "local-model"
+
+/// True for `ollama:<name>` or `lmstudio:<name>` with a non-empty name.
+func isValidLocalModel(_ name: String) -> Bool { AgentRouter.split(model: name) != nil }
+
 extension FlowDraft {
     /// Edits one field of a node as an undo step named `<field>.<id>`, which coalesces with the previous edit of
     /// that field.
@@ -116,8 +122,7 @@ struct InspectorView: Component {
                       let note = draft.flow.notes.first(where: { $0.id == id }) {
                 Text(verbatim: "Note").font(size: 11).foregroundColor(Palette.muted)
                     .accessibilityIdentifier("inspector.note")
-                Text(verbatim: note.text).font(size: 13).foregroundColor(Palette.text)
-                    .accessibilityIdentifier("inspector.noteText")
+                NoteTextPreview(model: model, id: id, text: note.text)
                 Text(verbatim: "Double-click the note to edit it. Delete removes it.")
                     .font(size: 12).foregroundColor(Palette.muted)
             } else if let wire = draft.selectedWire {
@@ -170,9 +175,9 @@ struct NodeInspector: Component {
                 switch node.kind {
                 case .flowInput: FlowInputFields(draft: draft, id: id)
                 case .repo: RepoFields(model: model, draft: draft, id: id, repos: repos)
-                case .prompt, .judge: PromptFields(draft: draft, id: id)
+                case .prompt, .judge: PromptFields(model: model, draft: draft, id: id)
                 case .review:
-                    PromptFields(draft: draft, id: id)
+                    PromptFields(model: model, draft: draft, id: id)
                     FixAttemptsFields(draft: draft, id: id)
                 case .shell, .gate:
                     label("Command")
@@ -516,8 +521,34 @@ struct FlowInputFields: Component {
     }
 }
 
+/// The Inspector's view of a note's text: Markdown preview or the raw text. The note is edited on the canvas, so
+/// this is read-only and opens on Preview.
+struct NoteTextPreview: Component {
+    let model: AppModel
+    let id: NoteID
+    let text: String
+
+    var content: some ElementGroup {
+        let model = model, id = id
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            MarkdownPreviewToggle(isPreview: Binding(
+                get: { model.notePreview[id] ?? true },
+                set: { model.notePreview[id] = $0 }))
+            if model.notePreview[id] ?? true {
+                VStack(alignment: .leading, spacing: 0) { MarkdownView(text: text) }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("inspector.noteText.preview")
+            } else {
+                Text(verbatim: text).font(size: 13).foregroundColor(Palette.text)
+                    .accessibilityIdentifier("inspector.noteText")
+            }
+        }
+    }
+}
+
 /// Model, candidates (not for a review), prompt, tools and max turns of a prompt, judge or review.
 struct PromptFields: Component {
+    let model: AppModel
     let draft: FlowDraft
     let id: NodeID
 
@@ -527,8 +558,33 @@ struct PromptFields: Component {
         let config = draft.promptConfig(id) ?? PromptConfig(model: "sonnet", prompt: "", candidates: [], allowedTools: [], maxTurns: nil)
         Text(verbatim: "Model").font(size: 11).foregroundColor(Palette.muted)
         modelPicker(selection: Binding(
-            get: { draft.promptConfig(id)?.model ?? "sonnet" },
-            set: { value in draft.editPrompt(id, "model", coalescing: false) { $0.model = value } }), identifier: "inspector.model")
+            get: {
+                let model = draft.promptConfig(id)?.model ?? "sonnet"
+                if draft.localModelBuffer?.node == id || isValidLocalModel(model) { return localModelTag }
+                return model
+            },
+            set: { value in
+                if value == localModelTag {
+                    let model = draft.promptConfig(id)?.model ?? ""
+                    draft.localModelBuffer = (id, isValidLocalModel(model) ? model : "")
+                } else {
+                    draft.localModelBuffer = nil
+                    draft.editPrompt(id, "model", coalescing: false) { $0.model = value }
+                }
+            }), identifier: "inspector.model", allowsLocal: true)
+        if draft.localModelBuffer?.node == id || isValidLocalModel(config.model) {
+            let typed = draft.localModelBuffer?.node == id ? draft.localModelBuffer!.text : config.model
+            TextField("ollama:qwen2.5-coder:7b", text: Binding(
+                get: { typed },
+                set: { value in
+                    draft.localModelBuffer = (id, value)
+                    if isValidLocalModel(value) { draft.editPrompt(id, "model") { $0.model = value } }
+                }))
+                .accessibilityIdentifier("inspector.localModel.field")
+            if !isValidLocalModel(typed) {
+                Text(verbatim: "Use ollama:<name> or lmstudio:<name>").font(size: 12).foregroundColor(Palette.bad)
+            }
+        }
         if !isReview {
             Stepper("Candidates: \(config.candidateCount)", value: Binding(
                 get: { draft.promptConfig(id)?.candidateCount ?? 1 },
@@ -537,13 +593,41 @@ struct PromptFields: Component {
         }
         if config.candidates.count > 1 {
             ForEach(Array(config.candidates.indices), id: \.self) { index in
+                let candidate = config.candidates[index]
+                let bufferActive = draft.candidateLocalModelBuffer.map { $0.node == id && $0.index == index } ?? false
                 HStack(spacing: Spacing.sm) {
                     Text(verbatim: "Candidate \(index + 1)").font(size: 12).foregroundColor(Palette.muted)
                     modelPicker(selection: Binding(
-                        get: { draft.promptConfig(id)?.candidates[safe: index] ?? "sonnet" },
+                        get: {
+                            let current = draft.promptConfig(id)?.candidates[safe: index] ?? "sonnet"
+                            let active = draft.candidateLocalModelBuffer.map { $0.node == id && $0.index == index } ?? false
+                            if active || isValidLocalModel(current) { return localModelTag }
+                            return current
+                        },
                         set: { value in
-                            draft.editPrompt(id, "candidate\(index)", coalescing: false) { if $0.candidates.indices.contains(index) { $0.candidates[index] = value } }
-                        }), identifier: "inspector.candidate.\(index)")
+                            if value == localModelTag {
+                                let current = draft.promptConfig(id)?.candidates[safe: index] ?? ""
+                                draft.candidateLocalModelBuffer = (id, index, isValidLocalModel(current) ? current : "")
+                            } else {
+                                draft.candidateLocalModelBuffer = nil
+                                draft.editPrompt(id, "candidate\(index)", coalescing: false) { if $0.candidates.indices.contains(index) { $0.candidates[index] = value } }
+                            }
+                        }), identifier: "inspector.candidate.\(index)", allowsLocal: true)
+                }
+                if bufferActive || isValidLocalModel(candidate) {
+                    let typed = bufferActive ? draft.candidateLocalModelBuffer!.text : candidate
+                    TextField("ollama:qwen2.5-coder:7b", text: Binding(
+                        get: { typed },
+                        set: { value in
+                            draft.candidateLocalModelBuffer = (id, index, value)
+                            if isValidLocalModel(value) {
+                                draft.editPrompt(id, "candidate\(index)") { if $0.candidates.indices.contains(index) { $0.candidates[index] = value } }
+                            }
+                        }))
+                        .accessibilityIdentifier("inspector.candidate.\(index).localModel.field")
+                    if !isValidLocalModel(typed) {
+                        Text(verbatim: "Use ollama:<name> or lmstudio:<name>").font(size: 12).foregroundColor(Palette.bad)
+                    }
                 }
             }
         }
@@ -551,12 +635,24 @@ struct PromptFields: Component {
             ContinuesSessionPicker(draft: draft, id: id)
         }
         Text(verbatim: "Prompt").font(size: 11).foregroundColor(Palette.muted)
-        TextEditor(text: Binding(
-            get: { draft.promptConfig(id)?.prompt ?? "" },
-            set: { value in draft.editPrompt(id, "prompt") { $0.prompt = value } }))
-            .font(family: "Menlo", size: 12)
+        MarkdownPreviewToggle(isPreview: Binding(
+            get: { model.promptPreview[id] ?? false },
+            set: { model.promptPreview[id] = $0 }))
+        if model.promptPreview[id] ?? false {
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 0) { MarkdownView(text: config.prompt) }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("inspector.prompt.preview")
+            }
             .frame(height: Pixels(180))
-            .accessibilityIdentifier("inspector.prompt")
+        } else {
+            TextEditor(text: Binding(
+                get: { draft.promptConfig(id)?.prompt ?? "" },
+                set: { value in draft.editPrompt(id, "prompt") { $0.prompt = value } }))
+                .font(family: "Menlo", size: 12)
+                .frame(height: Pixels(180))
+                .accessibilityIdentifier("inspector.prompt")
+        }
         Text(verbatim: "Allowed tools (one per line)").font(size: 11).foregroundColor(Palette.muted)
         TextEditor(text: Binding(
             get: { Self.toolsText(draft, id) },
@@ -586,9 +682,12 @@ struct PromptFields: Component {
         return tools.joined(separator: "\n")
     }
 
-    func modelPicker(selection: Binding<String>, identifier: String) -> some Element {
+    func modelPicker(selection: Binding<String>, identifier: String, allowsLocal: Bool = false) -> some Element {
         Picker("", selection: selection) {
             ForEach(inspectorModels, id: \.self) { Text(verbatim: $0).tag($0) }
+            if allowsLocal {
+                Text(verbatim: "Local model…").accessibilityIdentifier("inspector.localModel").tag(localModelTag)
+            }
         }
         .pickerStyle(.menu)
         .labelsHidden()

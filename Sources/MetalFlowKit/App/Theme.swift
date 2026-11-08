@@ -24,6 +24,8 @@ public enum Palette {
     public static let ok = Color(Hsla.rgb(0x56d364))
     /// Failure red.
     public static let bad = Color(Hsla.rgb(0xff7b72))
+    /// Numeric literals in highlighted code.
+    public static let number = Color(Hsla.rgb(0xd2a8ff))
 }
 
 /// Fonts: the system font for text, Menlo for code.

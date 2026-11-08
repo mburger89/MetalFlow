@@ -62,6 +62,11 @@ public final class AppModel {
             studioValues = [:]
         }
     }
+    /// Nodes whose prompt editor shows its Markdown preview. In memory only; absent means Edit.
+    public var promptPreview: [NodeID: Bool] = [:]
+    /// Notes whose Inspector text shows its Markdown preview. In memory only; absent means Preview, since the
+    /// Inspector has no field to edit a note in.
+    public var notePreview: [NoteID: Bool] = [:]
     /// The run overlaid on the Studio canvas; nil shows the definition only.
     public var studioRun: RunID?
     /// What was typed in the Studio's launch row, by field name.
@@ -172,6 +177,12 @@ public final class AppModel {
     public internal(set) var openDiff: DiffKey?
     /// Parsed diffs by lane. Absent while loading.
     public internal(set) var diffChunks: [DiffKey: [AttributedString]] = [:]
+    /// The raw text behind `diffChunks`, for the diff viewer. Loaded and dropped together with the chunks.
+    public internal(set) var diffTexts: [DiffKey: String] = [:]
+    /// The lane whose diff the full-window viewer shows, if any.
+    public var diffViewer: DiffKey?
+    /// The viewer's selected file (index into the parsed files).
+    public var diffViewerFile = 0
     /// The run whose "Discard this run?" confirmation is up, if any.
     public var confirmingDiscard: RunID?
     var diffRevisions: [DiffKey: Int] = [:]
@@ -248,7 +259,8 @@ public final class AppModel {
     /// Adds the runs another process started since the app last looked, and forgets the ones it deleted.
     public func discoverRuns() async {
         let discovery = await client.discover()
-        for run in discovery.found where runs[run.id] == nil {
+        // Known runs too: another process may have moved them on (apply keeps only newer revisions).
+        for run in discovery.found {
             if run.status == .running, await client.isRunningElsewhere(run.id) { runningElsewhere.insert(run.id) }
             apply(run, restoring: false, fromElsewhere: true)
         }
@@ -271,8 +283,10 @@ public final class AppModel {
         followUpDrafts = followUpDrafts.filter { !$0.key.hasPrefix(prefix) }
         followingUp = followingUp.filter { !$0.hasPrefix(prefix) }
         for key in diffChunks.keys where key.run == id { diffChunks[key] = nil }
+        for key in diffTexts.keys where key.run == id { diffTexts[key] = nil }
         for key in diffRevisions.keys where key.run == id { diffRevisions[key] = nil }
         if openDiff?.run == id { openDiff = nil }
+        if diffViewer?.run == id { diffViewer = nil }
         if studioRun == id { studioRun = nil }
         if confirmingDiscard == id { confirmingDiscard = nil }
         postedBodies[id] = nil

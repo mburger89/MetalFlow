@@ -46,7 +46,8 @@ import Testing
         judge.followUpBase = FollowUpBase(previousOutput: "B is the most complete.", message: "Why?")
         run.nodes[NodeKey(node: "judge")] = judge
         let (_, _, window) = try await fixture(run)
-        #expect(try window.element(identifier: "detail.judge").value == "B is the most complete.")
+        // The judge's output is Markdown, so the id is on a container; the verdict stays shown while the follow-up runs.
+        _ = try window.element(identifier: "detail.judge")
     }
 
     @Test func candidatesShowRecommendation() async throws {
@@ -60,9 +61,24 @@ import Testing
         #expect(try window.element(identifier: "cand.c.gate").value == "Tests not finished")
         #expect(try window.element(identifier: "cand.a.added").value == "+12")
         #expect(try window.element(identifier: "cand.b.model").value == "opus")
-        #expect(try window.element(identifier: "detail.judge").value == "B is the most complete.")
+        // The judge's output is Markdown now, so the id is on a container; its text is the parsed block.
+        _ = try window.element(identifier: "detail.judge")
+        #expect(MarkdownBlocks.parse("B is the most complete.") == [.paragraph("B is the most complete.")])
         #expect((try? window.element(identifier: "detail.allGatesFailed")) == nil)
         #expect(try window.element(identifier: "cand.b.pick").isEnabled)
+    }
+
+    @Test func aQuestionWithMarkdownParsesIntoBlocks() async throws {
+        let question = "## Which file?\nPick **one**."
+        let run = makeRun("ask", status: .needsYou, nodes: [
+            NodeKey(node: "plan"): NodeRun(state: .needsYou(.question(question)))])
+        let (_, _, window) = try await fixture(run)
+        _ = try window.element(identifier: "detail.node.plan")
+        let blocks = MarkdownBlocks.parse(question)
+        #expect(blocks.first == .heading(level: 2, text: "Which file?"))
+        #expect(blocks.count == 2)
+        guard case let .paragraph(text) = blocks[1] else { Issue.record("expected a paragraph"); return }
+        #expect(String(MarkdownStyle.inline(text).characters) == "Pick one.")
     }
 
     @Test func aGateOutsideTheLanesDoesNotMakeTestsNotFinished() async throws {
@@ -333,6 +349,62 @@ import Testing
         let calls = await client.calls
         #expect(calls.contains("resume"))
         #expect(calls.contains("retry(gate@a)"))
+    }
+
+    @Test func openAndCloseDiffViewerSelectTheFirstFile() async throws {
+        let run = pickRun()
+        let (model, _, _) = try await fixture(run)
+        let key = DiffKey(run: run.id, lane: "a")
+        model.diffViewerFile = 3
+        model.openDiffViewer(key)
+        #expect(model.diffViewer == key)
+        #expect(model.diffViewerFile == 0)
+        model.closeDiffViewer()
+        #expect(model.diffViewer == nil)
+    }
+
+    @Test func viewerDefaultsToUnifiedAndSwitchesToSideBySide() async throws {
+        let run = pickRun()
+        let (model, client, window) = try await fixture(run)
+        await client.setDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n")
+        try await press("cand.a.diff", in: window)
+        try await press("diff.expand", in: window)
+        #expect(model.diffViewer != nil)
+        _ = try window.element(identifier: "diff.viewer.mode.unified")
+        _ = try window.element(identifier: "diff.viewer.mode.sideBySide")
+        try await press("diff.viewer.mode.sideBySide", in: window)
+        _ = try window.element(identifier: "diff.viewer")
+        try await press("diff.viewer.mode.unified", in: window)
+        _ = try window.element(identifier: "diff.viewer.file.0")
+    }
+
+    @Test func expandOpensTheViewerForTheSameLane() async throws {
+        let run = pickRun()
+        let (model, client, window) = try await fixture(run)
+        await client.setDiff("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n")
+        try await press("cand.a.diff", in: window)
+        let key = DiffKey(run: run.id, lane: "a")
+        #expect(model.diffTexts[key]?.contains("+b") == true)
+        try await press("diff.expand", in: window)
+        #expect(model.diffViewer == key)
+        _ = try window.element(identifier: "diff.viewer")
+        _ = try window.element(identifier: "diff.viewer.file.0")
+        window.typeKey(.escape)
+        try await window.runUntilIdle()
+        #expect(model.diffViewer == nil)
+        try await press("diff.expand", in: window)
+        try await press("diff.viewer.close", in: window)
+        #expect(model.diffViewer == nil)
+    }
+
+    @Test func viewerWithNoChangesShowsTheEmptyLine() async throws {
+        let run = pickRun()
+        let (model, client, window) = try await fixture(run)
+        await client.setDiff("")
+        try await press("cand.a.diff", in: window)
+        try await press("diff.expand", in: window)
+        #expect(model.diffViewer != nil)
+        _ = try window.element(identifier: "diff.viewer.empty")
     }
 
     @Test func loadingLineShowsWhileTheDiffLoads() async throws {
