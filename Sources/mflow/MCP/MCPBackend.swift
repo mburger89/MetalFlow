@@ -4,6 +4,18 @@ import MetalFlowCore
 /// The run statuses `list_runs` can filter by, as `RunSnapshot.status` spells them.
 let runStatusKeys = ["running", "needs_you", "completed", "failed", "cancelled", "merged", "pr_opened", "discarded"]
 
+/// How many characters of a node's output a run snapshot carries.
+let outputPreviewLength = 500
+
+/// The words the app shows for what a node waits on: the question itself, or the approval it needs. Nil for a pick.
+func questionText(_ n: NeedsYou) -> String? {
+    switch n {
+    case .question(let q): q
+    case .deniedTools(let tools): "Needs approval for \(tools.joined(separator: ", "))"
+    case .pickWinner: nil
+    }
+}
+
 struct NodeSnapshot: Codable, Sendable, Equatable {
     var key: String
     /// The node's kind: prompt, shell, gate, judge, pick, review, open_pr, repo or input.
@@ -14,9 +26,19 @@ struct NodeSnapshot: Codable, Sendable, Equatable {
     var detail: String?
     /// Why the node waits for you, in the words `mflow show` uses.
     var needsYou: String?
+    /// What the node waits for a person to answer: the agent's question, or the approval it needs, as the app shows it.
+    /// `answer` replies to this.
+    var question: String?
     var costUSD: Double
+    /// The first `outputPreviewLength` characters of the node's output; absent when it has none.
+    var outputPreview: String?
+    /// The output's length in characters; `get_node_output` reads all of it.
+    var outputChars: Int?
 
-    enum CodingKeys: String, CodingKey { case key, kind, state, detail, needsYou = "needs_you", costUSD = "cost_usd" }
+    enum CodingKeys: String, CodingKey {
+        case key, kind, state, detail, needsYou = "needs_you", question, costUSD = "cost_usd"
+        case outputPreview = "output_preview", outputChars = "output_chars"
+    }
 }
 
 struct LaneSnapshot: Codable, Sendable, Equatable {
@@ -75,12 +97,47 @@ struct RunSnapshot: Codable, Sendable, Equatable {
                     key: key.description, kind: Self.kindName(run.flow.node(key.node)?.kind),
                     state: Self.stateKey(node?.state ?? .waiting), costUSD: node?.costUSD ?? 0)
                 if case .failed(let message)? = node?.state { snapshot.detail = message }
-                if case .needsYou(let why)? = node?.state { snapshot.needsYou = needsYouText(why) }
+                if case .needsYou(let why)? = node?.state { snapshot.needsYou = needsYouText(why); snapshot.question = questionText(why) }
+                if let output = node?.output, !output.isEmpty {
+                    snapshot.outputPreview = String(output.prefix(outputPreviewLength))
+                    snapshot.outputChars = output.count
+                }
                 return snapshot
             },
             lanes: run.lanes.map { LaneSnapshot(id: $0.id, gatePassed: $0.gatePassed, reviewPassed: $0.reviewPassed) },
             recommendation: run.recommendation, pullRequestURL: pr, totalCostUSD: costs, runningElsewhere: runningElsewhere,
-            summary: (runningElsewhere ? ["running in another mflow"] : []) + runSummary(run))
+            summary: (runningElsewhere ? ["running in another mflow"] : []) + Self.summaryLines(run))
+    }
+
+    /// `mflow show`'s lines, with a preview of each node's output and the full question of each node waiting on one
+    /// under its line.
+    static func summaryLines(_ run: Run) -> [String] {
+        var extra: [String: [String]] = [:]
+        for (key, node) in run.nodes {
+            var lines: [String] = []
+            if case .needsYou(let why) = node.state, let question = questionText(why) {
+                lines.append("    question:")
+                lines += question.split(separator: "\n", omittingEmptySubsequences: false).map { "      \($0)" }
+            }
+            if let output = node.output, !output.isEmpty {
+                let preview = String(output.prefix(outputPreviewLength))
+                let note = output.count > preview.count ? "first \(preview.count) of \(output.count) characters; get_node_output reads the rest" : "\(output.count) characters"
+                lines.append("    output (\(note)):")
+                lines += preview.split(separator: "\n", omittingEmptySubsequences: false).map { "      \($0)" }
+            }
+            if !lines.isEmpty { extra["  \(key) "] = lines }
+        }
+        var out: [String] = []
+        var inNodes = false
+        for line in runSummary(run) {
+            out.append(line)
+            if line == "nodes:" { inNodes = true; continue }
+            if inNodes {
+                if !line.hasPrefix("  ") { inNodes = false; continue }
+                if let match = extra.first(where: { line.hasPrefix($0.key) }) { out += match.value }
+            }
+        }
+        return out
     }
 
     static func statusKey(_ s: RunStatus) -> String {
@@ -192,6 +249,8 @@ protocol MCPBackend: Sendable {
     func cancel(_ runID: String) async throws -> ActionResult
     func retry(_ runID: String, node: String) async throws -> ActionResult
     func diff(_ runID: String, lane: String) async throws -> String
+    /// The whole output of one node (`node` or `node@lane`); empty when it has none yet. Throws for an unknown node.
+    func nodeOutput(_ runID: String, node: String) async throws -> String
     /// The flow as the file holds it (pretty JSON), for a flow in the catalog named by name or file path.
     func flowFile(_ flow: String) async throws -> (name: String, json: String)
     func propose(_ flow: Flow, summary: String, client: String?) async throws -> ProposalSummary

@@ -50,6 +50,12 @@ private final class FakeBackend: MCPBackend, @unchecked Sendable {
         throw CommandFailure(message: "run \(runID) is not running in this server, so it cannot be cancelled here")
     }
     func retry(_ runID: String, node: String) async throws -> ActionResult { record("retry \(runID) \(node)"); return ActionResult(message: "retrying", run: Self.run) }
+    var outputs: [String: String] = ["plan": String(repeating: "abcdefghij", count: 6)]
+    func nodeOutput(_ runID: String, node: String) async throws -> String {
+        record("nodeOutput \(runID) \(node)")
+        guard let text = outputs[node] else { throw CommandFailure(message: "run \(runID) has no node '\(node)'") }
+        return text
+    }
     func diff(_ runID: String, lane: String) async throws -> String { record("diff \(runID) \(lane)"); return diffText }
     var proposals: [ProposalSummary] = []
     func flowFile(_ flow: String) async throws -> (name: String, json: String) {
@@ -89,7 +95,7 @@ private func text(_ result: JSON) -> String { result["content"]?.arrayValue?.fir
 @Suite struct MCPToolTests {
     @Test func everyToolFromThePlanIsListedWithDescriptions() {
         let tools = metalFlowTools(backend: FakeBackend())
-        #expect(tools.map(\.name) == ["list_flows", "list_runs", "get_run", "launch_run", "answer", "follow_up", "resume_run", "pick",
+        #expect(tools.map(\.name) == ["list_flows", "list_runs", "get_run", "get_node_output", "launch_run", "answer", "follow_up", "resume_run", "pick",
                                       "keep_branch", "discard_run", "cancel_run", "retry_node", "get_diff", "wait_for_run",
                                       "list_node_types", "get_flow", "validate_flow", "propose_flow", "list_proposals", "withdraw_proposal"])
         for tool in tools {
@@ -132,6 +138,56 @@ private func text(_ result: JSON) -> String { result["content"]?.arrayValue?.fir
         #expect(s["lanes"]?.arrayValue?.first?["gate_passed"] == .bool(true))
         #expect(s["lanes"]?.arrayValue?.first?["review_passed"] == nil)
         #expect(s["total_cost_usd"] == .double(0.5))
+    }
+
+    @Test func getRunDescriptionsPointToGetNodeOutputAndTheQuestion() {
+        let tools = metalFlowTools(backend: FakeBackend())
+        for name in ["get_run", "wait_for_run"] {
+            let d = tools.first { $0.name == name }?.description ?? ""
+            #expect(d.contains("get_node_output") && d.contains("question") && d.contains("answer"), "\(name)")
+        }
+    }
+
+    @Test func snapshotsCarryOutputAndQuestionAndTheTextShowsThem() {
+        let long = String(repeating: "x", count: 600)
+        let nodes: [NodeKey: NodeRun] = [
+            NodeKey(node: "hello"): NodeRun(state: .succeeded, output: "exit 0\nhello"),
+            NodeKey(node: "ask"): NodeRun(state: .needsYou(.question("Which branch?\nSecond line"))),
+            NodeKey(node: "deny"): NodeRun(state: .needsYou(.deniedTools(["Bash(git push:*)", "Write"]))),
+            NodeKey(node: "big"): NodeRun(state: .succeeded, output: long),
+        ]
+        let flow = Flow(name: "F", nodes: ["hello", "ask", "deny", "big"].map {
+            Node(id: NodeID(rawValue: $0), title: $0, kind: .shell(ShellConfig(command: "x")), position: Point(x: 0, y: 0))
+        }, wires: [])
+        let run = Run(id: RunID(rawValue: "R9"), flow: flow, title: "T", repo: URL(fileURLWithPath: "/repo"), baseBranch: "main",
+                      branch: "b", worktree: URL(fileURLWithPath: "/wt"), status: .needsYou, nodes: nodes)
+        let snapshot = RunSnapshot(run, runningElsewhere: false)
+        let byKey = Dictionary(uniqueKeysWithValues: snapshot.nodes.map { ($0.key, $0) })
+        #expect(byKey["hello"]?.outputPreview == "exit 0\nhello" && byKey["hello"]?.outputChars == 12 && byKey["hello"]?.question == nil)
+        #expect(byKey["big"]?.outputPreview?.count == 500 && byKey["big"]?.outputChars == 600)
+        #expect(byKey["ask"]?.question == "Which branch?\nSecond line" && byKey["ask"]?.outputPreview == nil)
+        #expect(byKey["deny"]?.question == "Needs approval for Bash(git push:*), Write")
+        let text = snapshot.summary.joined(separator: "\n")
+        #expect(text.contains("  hello succeeded\n    output (12 characters):\n      exit 0\n      hello"))
+        #expect(text.contains("  ask needs you: question: Which branch?\n    question:\n      Which branch?\n      Second line") || text.contains("    question:\n      Which branch?\n      Second line"))
+        #expect(text.contains("first 500 of 600 characters; get_node_output reads the rest"))
+    }
+
+    @Test func getNodeOutputPagesTheText() async throws {
+        let b = FakeBackend()
+        let whole = try await call(b, "get_node_output", #"{"run_id":"R1","node":"plan"}"#)
+        #expect(text(whole).count == 60 && whole["structuredContent"]?["total_chars"] == .int(60) && whole["structuredContent"]?["next_offset"] == .null)
+        let first = try await call(b, "get_node_output", #"{"run_id":"R1","node":"plan","max_chars":25}"#)
+        #expect(text(first) == "abcdefghijabcdefghijabcde" && first["structuredContent"]?["next_offset"] == .int(25))
+        let last = try await call(b, "get_node_output", #"{"run_id":"R1","node":"plan","offset":50,"max_chars":25}"#)
+        #expect(text(last) == "abcdefghij" && last["structuredContent"]?["next_offset"] == .null)
+        let clamped = try await call(b, "get_node_output", #"{"run_id":"R1","node":"plan","max_chars":0}"#)
+        #expect(text(clamped) == "a" && clamped["structuredContent"]?["next_offset"] == .int(1))
+        let past = try await call(b, "get_node_output", #"{"run_id":"R1","node":"plan","offset":999}"#)
+        #expect(text(past) == "(no output)" && past["structuredContent"]?["next_offset"] == .null)
+        #expect(try await call(b, "get_node_output", #"{"run_id":"R1","node":"nope"}"#)["isError"] == .bool(true))
+        #expect(outputPage("x", offset: nil, maxChars: 10_000_000).text == "x")
+        #expect(outputPage(String(repeating: "é", count: 120_000), offset: nil, maxChars: 10_000_000).next == 100_000)
     }
 
     @Test func aDomainFailureIsAToolError() async throws {

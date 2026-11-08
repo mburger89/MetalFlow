@@ -77,6 +77,25 @@ private final class Env: Sendable {
         await env.backend.shutdown()
     }
 
+    @Test func aShellNodesOutputIsInThePreviewAndGetNodeOutput() async throws {
+        let env = try await Env()
+        let started = try await env.backend.launch(flow: "tiny", repo: env.repo.path, inputs: [:])
+        let id = try #require(started.run?.id)
+        let waited = try await env.backend.wait(id, timeoutSeconds: 30)
+        #expect(waited.settled)
+        let hello = try #require(waited.run.nodes.first { $0.key == "hello" })
+        #expect(hello.outputPreview?.contains("hello") == true && hello.outputChars == hello.outputPreview?.count)
+        #expect(waited.run.summary.joined(separator: "\n").contains("output ("))
+        let full = try await env.backend.nodeOutput(id, node: "hello")
+        #expect(full == hello.outputPreview)
+        let tools = metalFlowTools(backend: env.backend)
+        let tool = try #require(tools.first { $0.name == "get_node_output" })
+        let result = try await tool.handler(["run_id": .string(id), "node": .string("hello")])
+        #expect(result.structured?["text"]?.stringValue == full && result.structured?["next_offset"] == .null)
+        await #expect(throws: (any Error).self) { _ = try await env.backend.nodeOutput(id, node: "nope") }
+        await env.backend.shutdown()
+    }
+
     @Test func aFlowThatNeedsARepoFailsWithoutOne() async throws {
         let env = try await Env()
         await #expect(throws: (any Error).self) { _ = try await env.backend.launch(flow: "tiny", repo: nil, inputs: [:]) }

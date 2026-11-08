@@ -68,6 +68,15 @@ actor EngineBackend: MCPBackend {
         return await engine.laneDiff(id, lane: lane)
     }
 
+    func nodeOutput(_ runID: String, node: String) async throws -> String {
+        let (_, run) = try await fetch(runID)
+        let key = try nodeKey(node)
+        guard let nodeRun = run.nodes[key] else {
+            throw CommandFailure(message: "run \(runID) has no node '\(node)'; its nodes are \(run.nodes.keys.map(\.description).sorted().joined(separator: ", "))")
+        }
+        return nodeRun.output ?? ""
+    }
+
     // MARK: - Flow authoring
 
     func flowFile(_ flowArgument: String) async throws -> (name: String, json: String) {

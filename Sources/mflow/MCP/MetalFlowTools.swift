@@ -74,6 +74,22 @@ func truncatedDiff(_ diff: String, limit: Int = maxDiffBytes) -> (text: String, 
     return (String(decoding: data.prefix(end), as: UTF8.self), true)
 }
 
+/// The default and largest page `get_node_output` returns, in characters.
+let defaultOutputPage = 20_000
+let maxOutputPage = 100_000
+
+/// One page of `text` from character `offset`: at most `maxChars` characters (default 20000, clamped to 1...100000),
+/// and where the next page starts, nil at the end.
+func outputPage(_ text: String, offset: Int?, maxChars: Int?) -> (text: String, total: Int, offset: Int, next: Int?) {
+    let total = text.count
+    let start = min(max(0, offset ?? 0), total)
+    let length = min(maxOutputPage, max(1, maxChars ?? defaultOutputPage))
+    let from = text.index(text.startIndex, offsetBy: start)
+    let to = text.index(from, offsetBy: length, limitedBy: text.endIndex) ?? text.endIndex
+    let end = start + text.distance(from: from, to: to)
+    return (String(text[from..<to]), total, start, end < total ? end : nil)
+}
+
 /// The tools of the MetalFlow server, written against a backend.
 func metalFlowTools(backend: any MCPBackend, clientName: @escaping @Sendable () -> String? = { nil }) -> [MCPTool] {
     let advance = " The run advances only while this server is alive; call wait_for_run to watch it."
@@ -116,11 +132,32 @@ private func runTools(backend: any MCPBackend, advance: String) -> [MCPTool] {
             }),
         MCPTool(
             name: "get_run",
-            description: "Show one run: its status, every node with its state, what needs the user (a question, denied tools, or a pick between candidates), the candidate lanes with their gate and review results, the recommended lane, the cost and the pull request URL if one was opened. Use it to see what a run is waiting for before answering or picking.",
+            description: "Show one run: its status, every node with its state and the first 500 characters of its output (output_preview, with output_chars for the full length; get_node_output reads the rest), what needs the user (a question, denied tools, or a pick between candidates), the candidate lanes with their gate and review results, the recommended lane, the cost and the pull request URL if one was opened. A node waiting on a person has a question: the full text of the agent's question or of the approval it needs, which is what answer replies to. Use it to see what a run produced or is waiting for before answering or picking.",
             inputSchema: schema(["run_id": runIDProp], required: ["run_id"]),
             outputSchema: runSchema,
             annotations: readOnly(),
             handler: { args in runResult(try await backend.getRun(try string(args, "run_id"))) }),
+        MCPTool(
+            name: "get_node_output",
+            description: "Read the output text of one node of a run, such as what a Summarise step wrote, in pages. get_run shows only the first 500 characters (output_preview). Returns text, total_chars (the output's length in characters) and next_offset (null at the end; pass it as offset for the next page).",
+            inputSchema: schema([
+                "run_id": runIDProp, "node": nodeProp,
+                "offset": prop("integer", "The character to start at; default 0."),
+                "max_chars": prop("integer", "How many characters to return, 1 to 100000; default 20000."),
+            ], required: ["run_id", "node"]),
+            outputSchema: .object(["type": .string("object"), "properties": .object([
+                "text": .object(["type": .string("string")]), "total_chars": .object(["type": .string("integer")]),
+                "offset": .object(["type": .string("integer")]), "next_offset": .object(["type": .array([.string("integer"), .string("null")])]),
+            ]), "required": .array(["text", "total_chars", "next_offset"].map(JSON.string))]),
+            annotations: readOnly(),
+            handler: { args in
+                let page = outputPage(try await backend.nodeOutput(try string(args, "run_id"), node: try string(args, "node")),
+                                      offset: args["offset"]?.intValue, maxChars: args["max_chars"]?.intValue)
+                return ToolResult(text: page.text.isEmpty ? "(no output)" : page.text, structured: .object([
+                    "text": .string(page.text), "total_chars": .int(page.total), "offset": .int(page.offset),
+                    "next_offset": page.next.map { JSON.int($0) } ?? .null,
+                ]))
+            }),
         MCPTool(
             name: "launch_run",
             description: "Start a run of a flow and return straight away with the new run's state." + advance + " Find flow names and inputs with list_flows. A flow that needs a repo must be given repo; there is no default.",
@@ -213,7 +250,7 @@ private func runTools(backend: any MCPBackend, advance: String) -> [MCPTool] {
             }),
         MCPTool(
             name: "wait_for_run",
-            description: "Wait until a run settles (needs you, completed, failed or cancelled) or the timeout passes, then return its state with settled true or false. Runs advance only while this server is alive, so call this after launch_run, answer, follow_up, resume_run or pick to see progress. If settled is false the run is still working: call it again.",
+            description: "Wait until a run settles (needs you, completed, failed or cancelled) or the timeout passes, then return its state with settled true or false. Each node carries output_preview and output_chars (get_node_output reads a node's whole output), and a node waiting on a person carries its question, which is what answer replies to. Runs advance only while this server is alive, so call this after launch_run, answer, follow_up, resume_run or pick to see progress. If settled is false the run is still working: call it again.",
             inputSchema: schema(["run_id": runIDProp, "timeout_seconds": prop("integer", "How long to wait, 1 to 600; default 120.")], required: ["run_id"]),
             annotations: readOnly(),
             handler: { args in
