@@ -26,6 +26,16 @@ struct OpenFlowPanel: Component {
                             .accessibilityIdentifier(id)
                     }
                 }
+                if !model.proposals.isEmpty {
+                    Text("Proposed").font(size: 12).foregroundColor(Palette.muted)
+                        .accessibilityIdentifier("openFlow.proposed")
+                    let ids = UniqueIdentifiers.dedupe(model.proposals.map { "openFlow.proposed.\($0.slug)" })
+                    ForEach(Array(zip(model.proposals, ids)), id: \.0.slug) { proposal, id in
+                        Button(Self.title(of: proposal)) { model.openProposal(proposal) }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier(id)
+                    }
+                }
                 Button("Cancel") { model.hideOpenFlow() }
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("openFlow.cancel")
@@ -46,6 +56,11 @@ struct OpenFlowPanel: Component {
 }
 
 extension OpenFlowPanel {
+    /// "Flow name · by claude-code" for a proposal row.
+    static func title(of proposal: Proposal) -> String {
+        proposal.client.map { "\(proposal.flowName) \u{00B7} by \($0)" } ?? proposal.flowName
+    }
+
     /// `openFlow.builtin` for the default built-in, `openFlow.builtin.<slug of its name>` for the others, otherwise
     /// `openFlow.<file name>`; the panel suffixes repeats (see `UniqueIdentifiers`).
     static func identifier(of entry: FlowEntry) -> String {

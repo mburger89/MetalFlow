@@ -66,6 +66,8 @@ extension AppModel {
         case open(URL)
         /// Open the built-in flow with this name.
         case openBuiltin(String)
+        /// Open the proposal with this slug for review.
+        case openProposal(String)
         /// Start a new flow.
         case newFlow
         /// Quit the app, or close its window (the same thing: it is the only one).
@@ -123,6 +125,8 @@ extension AppModel {
         switch action {
         case .open(let url): openWithoutAsking(url)
         case .openBuiltin(let name): loadBuiltinDraft(BuiltinFlows.named(name) ?? BuiltinFlows.fixGitHubIssue)
+        case .openProposal(let slug):
+            if let proposal = proposals.first(where: { $0.slug == slug }) { loadProposal(proposal) }
         case .newFlow: await newFlowWithoutAsking()
         case .quit:
             if continueQuit() == .now { replyToTerminate(true) }
@@ -147,6 +151,8 @@ extension AppModel {
     @discardableResult
     public func saveDraft() async -> Bool {
         commitStudioEdit()
+        // A proposal under review is saved by approving it.
+        if draft?.proposal != nil { return await approveProposal() }
         guard let draft, draftIsValid else { return false }
         let flow: Flow
         let location: FlowLocation

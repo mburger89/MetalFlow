@@ -23,6 +23,8 @@ public final class FlowDraft {
         case .builtin, .unsaved: nil
         }
     }
+    /// The proposal this draft shows for review, while it is one. The Studio banner and Approve/Reject read it.
+    public internal(set) var proposal: Proposal?
     /// The flow as last loaded or saved.
     public private(set) var lastSavedFlow: Flow
     /// Whether the flow differs from the one last loaded or saved. Undoing back to it makes the draft clean.

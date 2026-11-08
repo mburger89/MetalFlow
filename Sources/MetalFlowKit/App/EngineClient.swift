@@ -54,6 +54,12 @@ public protocol EngineClient: Sendable {
     func saveFlow(_ flow: Flow, to url: URL) throws
     /// The unified diff of a lane against the run's branch.
     func diff(_ id: RunID, lane: LaneID) async -> String
+    /// The flows models proposed that nobody has approved or rejected yet, newest first.
+    func proposals() -> [Proposal]
+    /// Saves the proposal's flow (as edited) into the library and deletes the proposal. Returns the new file.
+    func approveProposal(_ proposal: Proposal, flow: Flow) throws -> URL
+    /// Deletes a proposal.
+    func rejectProposal(_ proposal: Proposal) throws
 }
 
 /// The real client: wraps a `RunEngine` and its `RunStore`. The engine is built off the main thread
@@ -153,4 +159,9 @@ public struct LiveEngineClient: EngineClient {
     public func loadFlow(_ url: URL) throws -> Flow { try FlowFile.load(from: url) }
     public func saveFlow(_ flow: Flow, to url: URL) throws { try FlowFile.save(flow, to: url) }
     public func diff(_ id: RunID, lane: LaneID) async -> String { await engine.value.laneDiff(id, lane: lane) }
+    public func proposals() -> [Proposal] { store.proposals.list() }
+    public func approveProposal(_ proposal: Proposal, flow: Flow) throws -> URL {
+        try store.proposals.approve(proposal, flow: flow, library: store.flowsDirectory)
+    }
+    public func rejectProposal(_ proposal: Proposal) throws { try store.proposals.remove(proposal) }
 }

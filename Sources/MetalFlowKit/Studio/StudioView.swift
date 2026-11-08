@@ -34,6 +34,10 @@ struct StudioBody: Component {
         VStack(spacing: 0) {
             StudioToolbar(model: model, draft: draft)
             Divider()
+            if let proposal = draft.proposal {
+                ProposalBanner(model: model, draft: draft, proposal: proposal)
+                Divider()
+            }
             if let problem = Self.problem(draft, launchError: model.studioLaunch.error) {
                 Text(verbatim: problem).font(size: 12).foregroundColor(Palette.bad)
                     .accessibilityIdentifier("studio.validation")
@@ -136,7 +140,7 @@ struct StudioToolbar: Component {
                 .buttonStyle(.bordered)
                 .keyboardShortcut("s")
                 .accessibilityIdentifier("studio.save")
-                .disabled(!valid)
+                .disabled(!valid || draft.proposal != nil)
             Button("Copy to\u{2026}") { Task { await model.copyDraft() } }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("studio.copyTo")
@@ -199,5 +203,37 @@ struct CandidatesStrip: Component {
         .padding(insets(top: 12, right: 14, bottom: 12, left: 14))
         .frame(maxWidth: .infinity, maxHeight: 280, alignment: .topLeading)
         .background(Palette.ground)
+    }
+}
+
+/// The banner over a proposed flow: who proposed it and why, a warning when it holds nodes that act on the machine,
+/// and Approve and Reject.
+struct ProposalBanner: Component {
+    let model: AppModel
+    let draft: FlowDraft
+    let proposal: Proposal
+
+    var content: some ElementGroup {
+        HStack(alignment: .top, spacing: Spacing.md) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: AppModel.proposalHeadline(proposal)).font(size: 13).foregroundColor(Palette.text)
+                    .accessibilityIdentifier("studio.proposal.banner")
+                if let warning = AppModel.proposalWarning(for: draft.flow) {
+                    Text(verbatim: warning).font(size: 12).foregroundColor(Palette.warn)
+                        .accessibilityIdentifier("studio.proposal.warning")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Reject") { Task { await model.rejectProposal() } }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("studio.proposal.reject")
+            Button("Approve") { Task { await model.approveProposal() } }
+                .buttonStyle(.glassProminent)
+                .accessibilityIdentifier("studio.proposal.approve")
+                .disabled(!model.draftIsValid)
+        }
+        .padding(insets(top: 8, right: 14, bottom: 8, left: 14))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.accent.opacity(0.12))
     }
 }

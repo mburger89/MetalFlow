@@ -196,6 +196,18 @@ actor FakeEngineClient: EngineClient {
         if files.failSave { throw FakeFailure() }
         files.record(flow, url)
     }
+    /// Seedable proposals, and what was approved or rejected.
+    nonisolated let proposalBox = ProposalBox()
+    nonisolated func proposals() -> [Proposal] { proposalBox.items }
+    nonisolated func approveProposal(_ proposal: Proposal, flow: Flow) throws -> URL {
+        if files.failSave { throw FakeFailure() }
+        let url = catalog.library.appendingPathComponent("\(FlowCatalog.slug(flow.name)).flow")
+        proposalBox.approve(proposal, flow, url)
+        files.record(flow, url)
+        files.flows[url] = flow
+        return url
+    }
+    nonisolated func rejectProposal(_ proposal: Proposal) throws { proposalBox.reject(proposal) }
     private var holdingDiffs = false
     private var heldDiffs: [CheckedContinuation<Void, Never>] = []
     private var diffEntries = 0
@@ -344,4 +356,23 @@ final class IntBox: @unchecked Sendable {
         get { lock.withLock { _value } }
         set { lock.withLock { _value = newValue } }
     }
+}
+
+
+/// Seedable proposals for `FakeEngineClient`.
+final class ProposalBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _items: [Proposal] = []
+    private var _approved: [(Proposal, Flow, URL)] = []
+    private var _rejected: [Proposal] = []
+    var items: [Proposal] {
+        get { lock.withLock { _items } }
+        set { lock.withLock { _items = newValue } }
+    }
+    var approved: [(proposal: Proposal, flow: Flow, url: URL)] { lock.withLock { _approved.map { (proposal: $0.0, flow: $0.1, url: $0.2) } } }
+    var rejected: [Proposal] { lock.withLock { _rejected } }
+    func approve(_ p: Proposal, _ flow: Flow, _ url: URL) {
+        lock.withLock { _approved.append((p, flow, url)); _items.removeAll { $0.slug == p.slug } }
+    }
+    func reject(_ p: Proposal) { lock.withLock { _rejected.append(p); _items.removeAll { $0.slug == p.slug } } }
 }

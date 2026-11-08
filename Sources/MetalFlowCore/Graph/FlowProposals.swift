@@ -77,6 +77,15 @@ public struct Proposal: Sendable, Equatable, Identifiable {
     public var client: String?
     public var proposedAt: Date
     public var file: URL
+
+    public init(slug: String, flowName: String, summary: String, client: String?, proposedAt: Date, file: URL) {
+        self.slug = slug
+        self.flowName = flowName
+        self.summary = summary
+        self.client = client
+        self.proposedAt = proposedAt
+        self.file = file
+    }
 }
 
 /// Flows that a model wrote and a person has not approved yet. They live in `<store>/proposed`, never in the library,

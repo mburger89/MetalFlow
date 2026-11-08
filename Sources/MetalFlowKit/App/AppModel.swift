@@ -130,6 +130,10 @@ public final class AppModel {
     /// Every flow the app can open: built-ins, the library, then each known repo's `.flows`. Refreshed on start,
     /// after "Add repo..." and after a save.
     public internal(set) var catalog: [FlowEntry] = []
+    /// Flows models proposed that wait for a person's decision, newest first. Refreshed on start and with every poll.
+    public internal(set) var proposals: [Proposal] = []
+    /// True once `proposals` was read for the first time, so later arrivals can be announced.
+    var proposalsLoaded = false
     /// The repo that seeds the launch form's exposed repo field: the first known repo, or the last one added.
     public internal(set) var selectedRepo: URL?
     /// The selected flow's launch fields, in order; empty when the flow cannot be launched.
@@ -308,6 +312,7 @@ public final class AppModel {
             if Task.isCancelled { return }
             await discoverRuns()
             await refreshElsewhere()
+            await refreshProposals()
         }
     }
 
@@ -319,6 +324,7 @@ public final class AppModel {
         savedMaxSessions = client.maxSessions()
         maxSessions = savedMaxSessions
         await refreshRepos()
+        await refreshProposals()
         do {
             for run in try await client.restore() { apply(run, restoring: true) }
         } catch {
