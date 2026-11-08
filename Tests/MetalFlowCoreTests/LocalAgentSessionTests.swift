@@ -71,6 +71,18 @@ private final class ScriptedClient: LocalChatClient, @unchecked Sendable {
         #expect(client.tools[0] == [])
     }
 
+    @Test func resumingAMissingTranscriptReportsALostSession() async throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let client = ScriptedClient([ChatReply(content: "must not be asked")])
+        let session = LocalAgentSession(client: client, transcripts: LocalTranscriptStore(directory: dir.appendingPathComponent("t")))
+        let events = try await collect(session.run(request(dir, resume: "local-gone")))
+        let r = try #require(result(events))
+        #expect(r.sessionLost && r.isError && r.turns == 0)
+        #expect(r.sessionID == "local-gone")
+        #expect(client.calls.isEmpty, "the model is not called")
+    }
+
     @Test func toolCallThenAnswer() async throws {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
