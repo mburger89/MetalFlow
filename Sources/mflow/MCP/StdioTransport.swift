@@ -34,10 +34,10 @@ final class PendingRequests: Sendable {
     var isIdle: Bool { count.withLock { $0 == 0 } }
 
     /// Waits until nothing is pending or `grace` has passed.
-    func drain(grace: Duration) async {
+    func drain(grace: Duration, stopWhen: @Sendable () -> Bool = { false }) async {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: grace)
-        while !isIdle, clock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        while !isIdle, !stopWhen(), clock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
     }
 }
 
@@ -73,7 +73,8 @@ and get_run to see what it needs from you. To create a flow, read list_node_type
 (get_diff, then pick or keep_branch). Runs advance only while this server is alive.
 """
 
-/// `mflow mcp`: serves MCP over stdio until stdin closes or a signal arrives, then stops the runs it drives.
+/// `mflow mcp`: serves MCP over stdio until stdin closes or a signal arrives, then stops the runs it drives. After
+/// stdin closes, requests already read are answered first.
 func runMCPServer() async -> Int32 {
     signal(SIGPIPE, SIG_IGN)
     do {
@@ -90,18 +91,26 @@ func runMCPServer() async -> Int32 {
         let writer = MessageWriter(fd: STDOUT_FILENO)
         let pending = PendingRequests()
 
-        // Whichever comes first ends the server: stdin closing, or SIGINT, SIGTERM or SIGHUP.
-        let (ends, endSignal) = AsyncStream<Void>.makeStream()
+        // Whichever comes first ends the server: stdin closing (true), or SIGINT, SIGTERM or SIGHUP (false).
+        let (ends, endSignal) = AsyncStream<Bool>.makeStream()
+        let signalled = OSAllocatedUnfairLock(initialState: false)
         let sources = handleSignals([SIGINT, SIGTERM, SIGHUP]) {
-            endSignal.yield()
+            signalled.withLock { $0 = true }
+            endSignal.yield(false)
             // A second signal ends the process at once.
             for sig in [SIGINT, SIGTERM, SIGHUP] { signal(sig, SIG_DFL) }
         }
         defer { sources.forEach { $0.cancel() } }
-        serveLines(from: STDIN_FILENO, server: server, writer: writer, pending: pending) { endSignal.yield() }
+        serveLines(from: STDIN_FILENO, server: server, writer: writer, pending: pending) { endSignal.yield(true) }
         stderrPrint("mflow mcp: serving on stdio")
 
-        for await _ in ends { break }
+        var iterator = ends.makeAsyncIterator()
+        if await iterator.next() == true {
+            // The client closed stdin: every request already read still runs and gets its reply before the runs are
+            // stopped. A wait_for_run has nobody left to wait for and returns at once. A signal cuts the wait short.
+            await backend.inputClosed()
+            await pending.drain(grace: .seconds(60)) { signalled.withLock { $0 } }
+        }
         await backend.shutdown()
         await pending.drain(grace: .seconds(2))
         return 0

@@ -63,6 +63,30 @@ private final class Spawned: @unchecked Sendable {
         #expect(reply(3)?["result"]?["content"]?.arrayValue?.first?["text"] == .string("no runs"))
     }
 
+    @Test func requestsReadBeforeEOFRunAndAreAnsweredBeforeShutdown() throws {
+        let binary = try #require(mflowBinary(), "built mflow not found next to the test bundle")
+        let s = try Spawned(binary: binary)
+        let flow = Flow(name: "Eof proposal", nodes: [
+            Node(id: "repo", title: "Repo", kind: .repo(RepoConfig(mode: .exposed(default: nil))), position: Point(x: 0, y: 0)),
+            Node(id: "go", title: "Go", kind: .shell(ShellConfig(command: "echo hi")), position: Point(x: 240, y: 0)),
+        ], wires: [])
+        let flowJSON = String(decoding: JSON.string(String(decoding: try FlowFile.encoded(flow), as: UTF8.self)).encoded(), as: UTF8.self)
+        s.send(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#)
+        s.send(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        s.send(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"propose_flow","arguments":{"flow_json":\#(flowJSON),"summary":"Says hi"}}}"#)
+        try s.stdin.fileHandleForWriting.close()  // EOF straight after the request
+        #expect(s.waitForExit(seconds: 30), "mflow mcp did not exit after stdin closed")
+        #expect(s.process.terminationStatus == 0)
+
+        let output = String(decoding: s.stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let replies = try output.split(separator: "\n").map { try JSON.parse(Data($0.utf8)) }
+        let proposed = try #require(replies.first { $0["id"] == .int(2) }, "no reply to propose_flow: \(output)")
+        #expect(proposed["result"]?["isError"] == .bool(false), "\(proposed)")
+        #expect(proposed["result"]?["content"]?.arrayValue?.first?["text"]?.stringValue?.hasPrefix("proposed 'Eof proposal'") == true)
+        let saved = try FileManager.default.contentsOfDirectory(atPath: s.home.appendingPathComponent("proposed").path)
+        #expect(saved.contains { $0.hasSuffix(".flow") }, "the proposal was not saved: \(saved)")
+    }
+
     @Test func sigtermExitsZero() throws {
         let binary = try #require(mflowBinary(), "built mflow not found next to the test bundle")
         let s = try Spawned(binary: binary)

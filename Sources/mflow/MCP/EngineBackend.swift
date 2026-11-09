@@ -13,6 +13,9 @@ actor EngineBackend: MCPBackend {
     /// Operations that must finish before shutdown proceeds (pick, discard, keep_branch).
     private var critical: [UUID: Task<Void, Never>] = [:]
     private var shuttingDown = false
+    /// Set when the client closed its input: no one is left to read a long wait, so waits return at once.
+    private var inputIsClosed = false
+    private var closeWatchers: [UUID: @Sendable () -> Void] = [:]
 
     init(engine: RunEngine, store: RunStore, runner: any CommandRunner) {
         self.engine = engine
@@ -212,6 +215,14 @@ actor EngineBackend: MCPBackend {
 
     // MARK: - Waiting
 
+    /// The client closed its input. Pending and later `wait` calls return their current state without waiting.
+    func inputClosed() {
+        inputIsClosed = true
+        let watchers = closeWatchers.values
+        closeWatchers = [:]
+        for wake in watchers { wake() }
+    }
+
     func wait(_ runID: String, timeoutSeconds: Int) async throws -> WaitResult {
         let (id, _) = try await fetch(runID)
         let clock = ContinuousClock()
@@ -222,7 +233,7 @@ actor EngineBackend: MCPBackend {
                 return WaitResult(run: try await requiredSnapshot(id), settled: true)
             }
             let remaining = deadline - clock.now
-            if remaining <= .zero { return WaitResult(run: try await requiredSnapshot(id), settled: false) }
+            if remaining <= .zero || inputIsClosed { return WaitResult(run: try await requiredSnapshot(id), settled: false) }
             if await engine.isRunningElsewhere(id) {
                 // Another process drives it: poll its saved state.
                 try? await Task.sleep(for: min(remaining, .seconds(1)))
@@ -237,6 +248,8 @@ actor EngineBackend: MCPBackend {
     /// True when the run's pass ended before `timeout`. The waiter is not cancellable, so the first to finish wins.
     private func settled(_ id: RunID, within timeout: Duration) async -> Bool {
         let engine = engine
+        let watcher = UUID()
+        defer { closeWatchers[watcher] = nil }
         return await withCheckedContinuation { continuation in
             let done = OSAllocatedUnfairLock(initialState: false)
             let finish: @Sendable (Bool) -> Void = { value in
@@ -244,6 +257,8 @@ actor EngineBackend: MCPBackend {
                 if first { continuation.resume(returning: value) }
             }
             let timer = Task { try? await Task.sleep(for: timeout); finish(false) }
+            closeWatchers[watcher] = { finish(false) }
+            if inputIsClosed { finish(false) }
             Task { await engine.waitUntilSettled(id); timer.cancel(); finish(true) }
         }
     }
