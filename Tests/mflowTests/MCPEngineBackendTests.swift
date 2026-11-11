@@ -101,6 +101,33 @@ private final class Env: Sendable {
         await #expect(throws: (any Error).self) { _ = try await env.backend.launch(flow: "tiny", repo: nil, inputs: [:]) }
     }
 
+    @Test func aFlowWithAGroupLaunchesAsItsExpansionAndShowsItsSteps() async throws {
+        let env = try await Env()
+        let body = GroupDef(
+            id: "group1", name: "Greet",
+            nodes: [Node(id: "say", title: "Say", kind: .shell(ShellConfig(command: "echo hi {who}")), position: Point(x: 0, y: 0))],
+            wires: [], parameters: [GroupParameter(name: "who", targets: [WireTarget(node: "say", input: "who")])], returns: "say")
+        let flow = Flow(name: "Grouped", nodes: [
+            Node(id: "repo", title: "Repo", kind: .repo(RepoConfig(mode: .exposed(default: nil))), position: Point(x: 0, y: 0)),
+            Node(id: "g", title: "Greeting", kind: .group(GroupCallConfig(group: "group1")), position: Point(x: 0, y: 0),
+                 inputs: ["who": .exposed(default: nil)]),
+        ], wires: [], groups: [body])
+        try FlowFile.save(flow, to: env.store.flowsDirectory.appendingPathComponent("grouped.flow"))
+
+        // The listing computes the launch fields through the expansion: the group's parameter is asked for at launch.
+        let listed = try #require(try await env.backend.listFlows().first { $0.name == "Grouped" })
+        #expect(listed.problem == nil, "\(listed.problem ?? "")")
+        #expect(listed.inputs.map(\.name) == ["who", "repo"], "\(listed.inputs)")
+
+        let started = try await env.backend.launch(flow: "grouped", repo: env.repo.path, inputs: ["who": "there"])
+        let id = try #require(started.run?.id)
+        let waited = try await env.backend.wait(id, timeoutSeconds: 30)
+        #expect(waited.run.status == "completed", "\(waited.run.statusText)")
+        let step = try #require(waited.run.nodes.first { $0.key == "g.say" })
+        #expect(step.state == "succeeded" && step.kind == "shell")
+        #expect(try await env.backend.nodeOutput(id, node: "g.say").contains("hi there"))
+    }
+
     @Test func cancelOfAFinishedRunAndUnknownRunsAreErrors() async throws {
         let env = try await Env()
         let started = try await env.backend.launch(flow: "tiny", repo: env.repo.path, inputs: [:])

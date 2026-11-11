@@ -326,6 +326,57 @@ private func text(_ result: JSON) -> String { result["content"]?.arrayValue?.fir
         #expect(text(r).hasPrefix("not valid:\n- ["))
     }
 
+    /// repo, a Shell step, and a call of a one-node group that is fed by it.
+    private func groupFlow(returns: NodeID = "inner") -> Flow {
+        let body = GroupDef(
+            id: "group1", name: "Build",
+            nodes: [Node(id: "inner", title: "Compile", kind: .shell(ShellConfig(command: "make {src}")), position: Point(x: 0, y: 0))],
+            wires: [], parameters: [GroupParameter(name: "src", targets: [WireTarget(node: "inner", input: "src")])], returns: returns)
+        return Flow(name: "Grouped", nodes: [
+            Node(id: "repo", title: "Repo", kind: .repo(RepoConfig(mode: .exposed(default: nil))), position: Point(x: 0, y: 0)),
+            Node(id: "fetch", title: "Fetch", kind: .shell(ShellConfig(command: "echo src")), position: Point(x: 0, y: 0)),
+            Node(id: "call", title: "Build it", kind: .group(GroupCallConfig(group: "group1")), position: Point(x: 0, y: 0)),
+        ], wires: [Wire(from: "fetch", to: "call", input: "src")], groups: [body])
+    }
+
+    private func groupJSON(_ flow: Flow) -> String { String(decoding: (try? FlowFile.encoded(flow)) ?? Data(), as: UTF8.self) }
+
+    @Test func validateAcceptsAFlowWithAGroup() async throws {
+        let r = try await call(FakeBackend(), "validate_flow", #"{"flow_json":\#(groupJSON(groupFlow()))}"#)
+        #expect(r["structuredContent"]?["ok"] == .bool(true), "\(text(r))")
+    }
+
+    @Test func validateReportsAGroupProblemInTheGroupsOwnWords() async throws {
+        let r = try await call(FakeBackend(), "validate_flow", #"{"flow_json":\#(groupJSON(groupFlow(returns: "nowhere")))}"#)
+        #expect(r["structuredContent"]?["ok"] == .bool(false))
+        #expect(text(r) == "not valid:\n- Build: the node it returns is not in the group.")
+        // A step inside the group that lacks a value is named "<call title> › <step title>".
+        var flow = groupFlow()
+        flow.wires = []
+        let missing = try await call(FakeBackend(), "validate_flow", #"{"flow_json":\#(groupJSON(flow))}"#)
+        #expect(text(missing).contains("Build it: input {src} has no value"))
+        flow = groupFlow()
+        flow.groups[0].nodes[0].kind = .shell(ShellConfig(command: "make {src} {other}"))
+        let inner = try await call(FakeBackend(), "validate_flow", #"{"flow_json":\#(groupJSON(flow))}"#)
+        #expect(text(inner).contains("Build it › Compile: input {other} has no value"))
+        #expect(inner["structuredContent"]?["problems"]?.arrayValue?.first?["node"] == .string("call.inner"))
+    }
+
+    @Test func listNodeTypesDescribesGroups() async throws {
+        let r = try await call(FakeBackend(), "list_node_types")
+        let content = text(r)
+        #expect(content.contains("## Group  (kind key: group)"))
+        #expect(content.contains("groups: optional list of group definitions") && content.contains("returns"))
+        #expect(content.contains(#"{"group":{"_0":{"group":"group1"}}}"#))
+    }
+
+    @Test func proposeNamesRiskyStepsInsideAGroup() async throws {
+        let b = FakeBackend()
+        let r = try await call(b, "propose_flow", #"{"flow_json":\#(groupJSON(groupFlow())),"summary":"Builds"}"#)
+        #expect(r["structuredContent"]?["risky_nodes"]?.arrayValue == [.string("Fetch"), .string("Build it › Compile")])
+        #expect(text(r).contains("Build it › Compile"))
+    }
+
     @Test func validateNamesThePathOfADecodingError() async throws {
         let r = try await call(FakeBackend(), "validate_flow", #"{"flow_json":{"name":"X","nodes":[{"id":"a","title":"A","kind":{"shell":{"_0":{}}},"position":{"x":0,"y":0}}],"wires":[]}}"#)
         #expect(r["structuredContent"]?["ok"] == .bool(false))
