@@ -84,11 +84,18 @@ extension Flow {
         }
     }
 
-    /// Runs validate(), then the launch rules. Returns one field per exposed name, in plan order: Flow inputs
+    /// Runs prepared(), then the launch rules. Returns one field per exposed name, in plan order: Flow inputs
     /// and exposed placeholders in the order their nodes appear in the plan, with the repo field last.
+    ///
+    /// The flow is expanded first (see `prepared()`), so exposed placeholders inside groups become fields too.
     public func launchFields(location: FlowLocation) throws(LaunchError) -> [LaunchField] {
-        let plan: FlowPlan
-        do { plan = try validate() } catch { throw .invalid(error) }
+        let prepared: PreparedFlow
+        do { prepared = try self.prepared() } catch { throw .invalid(error) }
+        return try prepared.launchFields(location: location)
+    }
+
+    /// The launch rules for an expanded flow and its plan. Reached only through `PreparedFlow`.
+    func launchFields(plan: FlowPlan, location: FlowLocation) throws(LaunchError) -> [LaunchField] {
 
         let repos = repoNodes
         guard let repoNode = repos.first else { throw .noRepoNode }

@@ -17,14 +17,15 @@ import Testing
         case .openPR: 7
         case .review: 8
         case .mcpTool: 9
+        case .group: 10
         }
     }
 
     @Test func everyKindHasExactlyOneEntry() {
         let kinds = NodeCatalog.all.map(\.example.kind)
-        #expect(Set(kinds.map(ordinal)) == Set(0...9))
-        #expect(NodeCatalog.all.count == 10)
-        #expect(Set(NodeCatalog.all.map(\.key)).count == 10)
+        #expect(Set(kinds.map(ordinal)) == Set(0...10))
+        #expect(NodeCatalog.all.count == 11)
+        #expect(Set(NodeCatalog.all.map(\.key)).count == 11)
     }
 
     @Test func theKeyIsTheKeyTheFileUses() throws {
@@ -109,5 +110,21 @@ import Testing
         #expect(info.key == "mcpTool" && info.fields.map(\.name) == ["server", "tool", "arguments", "timeoutSeconds"])
         let flow = Flow(name: "x", nodes: [info.example], wires: [])
         #expect(flow.inputNames(of: info.example.id) == ["issue"])
+    }
+
+    @Test func theGroupKindIsDescribedWithItsSettingsAndTheGuideExplainsGroups() throws {
+        let info = try #require(NodeCatalog.all.first { $0.key == "group" })
+        #expect(info.fields.map(\.name) == ["group"] && info.title == "Group")
+        #expect(NodeCatalog.key(of: .group(GroupCallConfig(group: "x"))) == "group")
+        let guide = NodeCatalog.flowGuide
+        for word in ["groups:", "parameters", "returns", "targets", "never Flow input, Repo, Judge", "cannot call itself"] {
+            #expect(guide.contains(word), "\(word)")
+        }
+        // The call node the guide shows is the shape the type encodes.
+        let data = try JSONEncoder().encode(info.example.kind)
+        #expect(guide.contains(String(decoding: data, as: UTF8.self)))
+        // The guide's group shape decodes into the real type.
+        let json = #"{"id":"group1","name":"Build","nodes":[],"wires":[],"parameters":[{"name":"plan","targets":[{"node":"n","input":"i"}]}],"returns":"n"}"#
+        #expect(try JSONDecoder().decode(GroupDef.self, from: Data(json.utf8)).parameters.first?.targets.first == WireTarget(node: "n", input: "i"))
     }
 }

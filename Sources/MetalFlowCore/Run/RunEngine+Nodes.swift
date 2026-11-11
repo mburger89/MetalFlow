@@ -37,6 +37,9 @@ extension RunEngine {
             } else {
                 await runAgent(id, key, node: node, config: config.agent, plan: plan, role: .review(config))
             }
+        case .group:
+            // A run stores the expanded flow, so a call node never gets here.
+            finish(id, key, .failed("A group call was not expanded before the run started"))
         case .pick:
             finish(id, key, Self.pickWaiting(lanes: runs[id]?.lanes ?? [], recommendation: runs[id]?.recommendation))
         }

@@ -225,6 +225,8 @@ struct NodeInspector: Component {
                         .accessibilityIdentifier("inspector.command")
                     if case .gate = node.kind { FixAttemptsFields(draft: draft, id: id) }
                 case .mcpTool: MCPToolFields(model: model, draft: draft, id: id)
+                case .group:
+                    Text(verbatim: "Runs a group of nodes.").font(size: 12).foregroundColor(Palette.muted)
                 case .pick:
                     Text(verbatim: "Waits for you to pick a candidate.").font(size: 12).foregroundColor(Palette.muted)
                 case .openPR:

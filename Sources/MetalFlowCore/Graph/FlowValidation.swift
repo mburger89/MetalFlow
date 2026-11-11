@@ -42,6 +42,28 @@ public enum FlowError: Error, Equatable, Sendable {
     case sessionContinuedTwice(NodeID)
     /// An MCP Tool node's arguments are not a JSON object.
     case badMCPArguments(NodeID)
+    /// A group call node names a group the flow does not define.
+    case unknownGroup(NodeID, GroupID)
+    /// A group calls itself, directly or through other groups; these are the groups on the loop.
+    case groupRecursion([GroupID])
+    /// A group parameter has no place in the body to send its value to.
+    case groupParameterWithoutTargets(GroupID, String)
+    /// A group parameter's target is not an input of a node in the body.
+    case groupTargetNotInBody(GroupID, String)
+    /// Two parameters of a group have the same name.
+    case duplicateGroupParameter(GroupID, String)
+    /// The node a group returns is not in its body.
+    case groupReturnNotInBody(GroupID)
+    /// A group body holds a kind of node that cannot be grouped.
+    case forbiddenInGroup(GroupID, NodeID)
+    /// A group has no nodes.
+    case emptyGroup(GroupID)
+    /// Two groups share this ID.
+    case duplicateGroup(GroupID)
+    /// A group ID is empty or has characters outside `[A-Za-z0-9_-]`.
+    case invalidGroupID(GroupID)
+    /// A gate inside a group (this is its expanded ID) would send back an agent that is not in the same group.
+    case gateFixesOutsideGroup(NodeID)
 }
 
 extension FlowError: LocalizedError {
@@ -68,6 +90,17 @@ extension FlowError: LocalizedError {
         case .sessionScopeMismatch(let id): return FlowError.scopeMessage(title: id.rawValue)
         case .sessionContinuedTwice: return "Only one step can continue a given session."
         case .badMCPArguments(let id): return "MCP Tool '\(id.rawValue)': the arguments must be a JSON object"
+        case .unknownGroup(let id, let group): return "node '\(id.rawValue)' calls the group '\(group.rawValue)', which the flow does not define"
+        case .groupRecursion(let ids): return "groups call themselves in a loop: \(ids.map(\.rawValue).joined(separator: ", "))"
+        case .groupParameterWithoutTargets(let g, let p): return "parameter '\(p)' of group '\(g.rawValue)' has nowhere to go"
+        case .groupTargetNotInBody(let g, let p): return "parameter '\(p)' of group '\(g.rawValue)' points at a node that is not in the group"
+        case .duplicateGroupParameter(let g, let p): return "group '\(g.rawValue)' has two parameters called '\(p)'"
+        case .groupReturnNotInBody(let g): return "the node group '\(g.rawValue)' returns is not in the group"
+        case .forbiddenInGroup(let g, let id): return "node '\(id.rawValue)' cannot be in group '\(g.rawValue)'"
+        case .emptyGroup(let g): return "group '\(g.rawValue)' has no nodes"
+        case .duplicateGroup(let g): return "two groups share the id '\(g.rawValue)'"
+        case .invalidGroupID(let g): return "invalid group id '\(g.rawValue)' (use letters, digits, _ and -)"
+        case .gateFixesOutsideGroup(let id): return "gate '\(id.rawValue)' is in a group but would send back an agent outside it"
         }
     }
 }
@@ -85,19 +118,58 @@ extension FlowError {
 }
 
 extension Flow {
-    /// A readable message for `error`, naming nodes by title where the error carries a node.
+    /// What to call a node in a message: its title, or for an expanded ID (`call.inner`) the title the expansion gave it,
+    /// "Group title › Inner title". The ID itself when nothing has that ID.
+    func displayTitle(_ id: NodeID) -> String {
+        if let n = node(id) { return n.title }
+        if id.rawValue.contains("."), let n = (try? expanded())?.node(id) { return n.title }
+        return id.rawValue
+    }
+
+    /// The name of a group in a message.
+    func groupName(_ id: GroupID) -> String { group(id)?.name ?? id.rawValue }
+
+    /// A readable message for `error`, naming nodes by title where the error carries a node. An error from the
+    /// expanded flow names an expanded node as "Group title › Inner title".
     public func message(for error: FlowError) -> String {
         switch error {
         case .unboundInput(let id, let name):
-            return FlowError.unboundMessage(title: node(id)?.title ?? id.rawValue, name: name)
+            return FlowError.unboundMessage(title: displayTitle(id), name: name)
         case .inputBoundTwice(let id, let name):
-            return "\(node(id)?.title ?? id.rawValue): input {\(name)} is both wired and set — choose one"
+            return "\(displayTitle(id)): input {\(name)} is both wired and set — choose one"
+        case .duplicateInput(let id, let name):
+            return "\(displayTitle(id)): two wires feed {\(name)}"
+        case .cycle(let ids):
+            return "The flow has a cycle through \(ids.map(displayTitle).joined(separator: ", "))"
         case .badSessionSource(let id):
-            return FlowError.badSourceMessage(title: node(id)?.title ?? id.rawValue)
+            return FlowError.badSourceMessage(title: displayTitle(id))
         case .sessionScopeMismatch(let id):
-            return FlowError.scopeMessage(title: node(id)?.title ?? id.rawValue)
+            return FlowError.scopeMessage(title: displayTitle(id))
         case .badMCPArguments(let id):
-            return "\(node(id)?.title ?? id.rawValue): the arguments must be a JSON object, such as {\"name\": \"value\"}"
+            return "\(displayTitle(id)): the arguments must be a JSON object, such as {\"name\": \"value\"}"
+        case .unknownGroup(let id, _):
+            return "\(displayTitle(id)) calls a group that no longer exists."
+        case .groupRecursion(let ids):
+            return "A group cannot call itself, even through another group: \(ids.map(groupName).joined(separator: " › "))."
+        case .groupParameterWithoutTargets(let g, let p):
+            return "\(groupName(g)): the parameter \(p) is not connected to anything inside the group."
+        case .groupTargetNotInBody(let g, let p):
+            return "\(groupName(g)): the parameter \(p) points at a node that is not in the group."
+        case .duplicateGroupParameter(let g, let p):
+            return "\(groupName(g)) has two parameters called \(p)."
+        case .groupReturnNotInBody(let g):
+            return "\(groupName(g)): the node it returns is not in the group."
+        case .forbiddenInGroup(let g, let id):
+            let title = group(g)?.nodes.first { $0.id == id }?.title ?? id.rawValue
+            return "\(title) cannot be in \(groupName(g)): a group holds only Prompt (without candidates), Shell, Gate and MCP Tool steps, and other groups."
+        case .emptyGroup(let g):
+            return "\(groupName(g)) has no nodes."
+        case .duplicateGroup(let g):
+            return "Two groups share the id \(g.rawValue)."
+        case .invalidGroupID(let g):
+            return "Invalid group id '\(g.rawValue)' (use letters, digits, _ and -)."
+        case .gateFixesOutsideGroup(let id):
+            return "\(displayTitle(id)): a gate inside a group can only send back an agent from the same group."
         default:
             return error.errorDescription ?? "\(error)"
         }
@@ -136,8 +208,15 @@ extension Node {
 
 extension Flow {
     /// Checks the flow and returns its execution plan.
-    public func validate() throws(FlowError) -> FlowPlan {
-        for n in nodes where !n.id.isValidIdentifier { throw .invalidNodeID(n.id) }
+    ///
+    /// This is `prepared().plan`: groups are expanded first, so the plan names expanded nodes (`call.inner`) and
+    /// nothing validates a flow that a run would not see. Use `prepared()` to get the flow the plan belongs to.
+    public func validate() throws(FlowError) -> FlowPlan { try prepared().plan }
+
+    /// Checks a flow that has no group calls (an expansion, or a flow with no groups) and returns its plan. Not for
+    /// callers: `validate()` and `prepared()` are the way in, so a group can never be forgotten.
+    func validateExpanded() throws(FlowError) -> FlowPlan {
+        for n in nodes where !n.id.isValidExpandedIdentifier { throw .invalidNodeID(n.id) }
         var seen = Set<NodeID>()
         for n in nodes where !seen.insert(n.id).inserted { throw .duplicateNode(n.id) }
         for w in wires where !seen.contains(w.from) || !seen.contains(w.to) { throw .danglingWire(w) }
@@ -312,6 +391,17 @@ extension Flow {
 }
 
 extension NodeID {
+    /// The character that joins a call's ID to the IDs of its group's nodes in an expanded flow: `call.inner`.
+    /// It is not an identifier character, so a user's ID can never contain it, and NodeKey, run files and the
+    /// command line (`mflow retry call.inner`) take it as it is. Node IDs never reach a path or a git branch name.
+    public static let expansionSeparator: Character = "."
+
+    /// True when the ID is one or more identifiers joined by `expansionSeparator`: what an expanded flow's IDs look like.
+    public var isValidExpandedIdentifier: Bool {
+        !rawValue.isEmpty && rawValue.split(separator: NodeID.expansionSeparator, omittingEmptySubsequences: false)
+            .allSatisfy { NodeID(rawValue: String($0)).isValidIdentifier }
+    }
+
     /// True when the ID is non-empty and uses only `[A-Za-z0-9_-]`.
     public var isValidIdentifier: Bool {
         !rawValue.isEmpty && rawValue.utf8.allSatisfy {

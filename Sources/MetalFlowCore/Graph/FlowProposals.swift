@@ -25,13 +25,14 @@ public enum FlowAuthoring {
         }
     }
 
-    /// Every problem that stops the flow from being saved and launched. `Flow.validate()` stops at its first error,
+    /// Every problem that stops the flow from being saved and launched. `Flow.prepared()` stops at its first error,
     /// so a flow with several problems reports them one fix at a time; the launch rules are checked once it passes.
     public static func problems(in flow: Flow) -> [FlowProblem] {
-        do { _ = try flow.validate() } catch {
+        let prepared: PreparedFlow
+        do { prepared = try flow.prepared() } catch {
             return [FlowProblem(node: node(of: error)?.rawValue, message: flow.message(for: error))]
         }
-        do { _ = try flow.launchFields(location: .library(file: URL(fileURLWithPath: "/proposed.flow"))) } catch {
+        do { _ = try prepared.launchFields(location: .library(file: URL(fileURLWithPath: "/proposed.flow"))) } catch {
             return [FlowProblem(message: flow.message(for: error))]
         }
         return []
@@ -43,8 +44,12 @@ public enum FlowAuthoring {
              .multipleFanOuts(let id), .judgeWithoutFanOut(let id), .unboundInput(let id, _), .inputBoundTwice(let id, _),
              .openPRWithoutPick(let id), .multipleOpenPRs(let id), .reviewOutsideCandidates(let id), .multipleReviews(let id),
              .reviewBeforeGate(let id), .agentAfterReview(let id), .badSessionSource(let id), .sessionScopeMismatch(let id),
-             .sessionContinuedTwice(let id), .badMCPArguments(let id):
+             .sessionContinuedTwice(let id), .badMCPArguments(let id), .unknownGroup(let id, _),
+             .forbiddenInGroup(_, let id), .gateFixesOutsideGroup(let id):
             return id
+        case .groupRecursion, .groupParameterWithoutTargets, .groupTargetNotInBody, .duplicateGroupParameter,
+             .groupReturnNotInBody, .emptyGroup, .duplicateGroup, .invalidGroupID:
+            return nil
         case .cycle(let ids): return ids.first
         case .danglingWire(let wire): return wire.from
         }

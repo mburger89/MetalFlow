@@ -169,10 +169,13 @@ public actor RunEngine {
     /// Starts a run of `flow` and returns immediately; execution continues in the background.
     /// Fields with no value fall back to their default, then fail with `missingInput`.
     public func launch(flow: Flow, location: FlowLocation, values: [String: String]) async throws -> RunID {
+        // The one path: groups are expanded, then the result is validated; the run stores and works from the expansion.
+        let prepared: PreparedFlow
+        do { prepared = try flow.prepared() } catch { throw RunEngineError.launch(.invalid(error)) }
+        let flow = prepared.flow
+        let plan = prepared.plan
         let fields: [LaunchField]
-        do { fields = try flow.launchFields(location: location) } catch { throw RunEngineError.launch(error) }
-        let plan: FlowPlan
-        do { plan = try flow.validate() } catch { throw RunEngineError.launch(.invalid(error)) }
+        do { fields = try prepared.launchFields(location: location) } catch { throw RunEngineError.launch(error) }
         if let fan = plan.fanOut, case .prompt(let c)? = flow.node(fan)?.kind, c.candidates.count > 26 {
             throw RunEngineError.tooManyCandidates(c.candidates.count)
         }
@@ -526,8 +529,9 @@ public actor RunEngine {
         guard let initial = runs[id] else { throw RunEngineError.unknownRun(id) }
         if initial.status == .needsYou { mutate(id) { $0.status = .running } }
         guard let run = runs[id], run.status == .running else { return }
+        // A stored run holds an expanded flow, so this expands nothing; it still goes through the one path.
         let plan: FlowPlan
-        do { plan = try run.flow.validate() } catch { throw RunEngineError.invalid(error) }
+        do { plan = try run.flow.prepared().plan } catch { throw RunEngineError.invalid(error) }
         let laneNodes = plan.order.filter { plan.laneScoped.contains($0) }
 
         // Non-lane nodes that feed lanes must run before them; the rest (judge, pick, ...) run after.

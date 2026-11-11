@@ -232,8 +232,11 @@ public enum NodeKind: Codable, Hashable, Sendable {
     case review(ReviewConfig)
     /// Calls one tool on another MCP server; its text result is the output.
     case mcpTool(MCPToolConfig)
+    /// Calls a group defined in `Flow.groups`; its output is the group's return value. A run never sees one: the flow
+    /// is expanded first (see `Flow.expanded()`).
+    case group(GroupCallConfig)
 
-    private enum CodingKeys: String, CodingKey { case flowInput, repo, prompt, shell, gate, judge, pick, openPR, review, mcpTool }
+    private enum CodingKeys: String, CodingKey { case flowInput, repo, prompt, shell, gate, judge, pick, openPR, review, mcpTool, group }
     private enum PayloadKey: String, CodingKey { case _0 }
 
     /// Decodes the synthesized shape; a `repo` without payload (written before Repo had config) means `.thisRepo`.
@@ -258,6 +261,7 @@ public enum NodeKind: Codable, Hashable, Sendable {
         case .openPR: self = .openPR(try payload(OpenPRConfig.self))
         case .review: self = .review(try payload(ReviewConfig.self))
         case .mcpTool: self = .mcpTool(try payload(MCPToolConfig.self))
+        case .group: self = .group(try payload(GroupCallConfig.self))
         }
     }
 
@@ -279,6 +283,7 @@ public enum NodeKind: Codable, Hashable, Sendable {
         case .openPR(let v): try put(.openPR, v)
         case .review(let v): try put(.review, v)
         case .mcpTool(let v): try put(.mcpTool, v)
+        case .group(let v): try put(.group, v)
         }
     }
 }
@@ -332,15 +337,18 @@ public struct Flow: Codable, Hashable, Sendable {
     public var wires: [Wire]
     /// Notes and frames on the canvas. Never read by validation, the plan or a run.
     public var notes: [FlowNote]
+    /// Groups the flow's `.group` nodes call. Running a flow never sees them: `expanded()` inlines every call.
+    public var groups: [GroupDef]
     /// Creates a flow.
-    public init(name: String, nodes: [Node], wires: [Wire], notes: [FlowNote] = []) {
+    public init(name: String, nodes: [Node], wires: [Wire], notes: [FlowNote] = [], groups: [GroupDef] = []) {
         self.name = name
         self.nodes = nodes
         self.wires = wires
         self.notes = notes
+        self.groups = groups
     }
 
-    private enum CodingKeys: String, CodingKey { case name, nodes, wires, notes }
+    private enum CodingKeys: String, CodingKey { case name, nodes, wires, notes, groups }
 
     /// Decodes a flow; files written before notes existed have no `notes` and mean none.
     public init(from decoder: Decoder) throws {
@@ -349,15 +357,17 @@ public struct Flow: Codable, Hashable, Sendable {
         nodes = try c.decode([Node].self, forKey: .nodes)
         wires = try c.decode([Wire].self, forKey: .wires)
         notes = try c.decodeIfPresent([FlowNote].self, forKey: .notes) ?? []
+        groups = try c.decodeIfPresent([GroupDef].self, forKey: .groups) ?? []
     }
 
-    /// Encodes the flow, and `notes` only when there are some, so files without notes stay as they were.
+    /// Encodes the flow, and `notes` and `groups` only when there are some, so files without them stay as they were.
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(name, forKey: .name)
         try c.encode(nodes, forKey: .nodes)
         try c.encode(wires, forKey: .wires)
         if !notes.isEmpty { try c.encode(notes, forKey: .notes) }
+        if !groups.isEmpty { try c.encode(groups, forKey: .groups) }
     }
     /// The node with the given ID, if any.
     public func node(_ id: NodeID) -> Node? { nodes.first { $0.id == id } }
@@ -372,10 +382,17 @@ public struct Flow: Codable, Hashable, Sendable {
             let names = Set(inputNames(of: out.nodes[i].id))
             out.nodes[i].inputs = out.nodes[i].inputs.filter { names.contains($0.key) }
         }
+        for g in out.groups.indices {
+            let body = Flow(name: "", nodes: out.groups[g].nodes, wires: [], groups: out.groups)
+            for i in out.groups[g].nodes.indices where !out.groups[g].nodes[i].inputs.isEmpty {
+                let names = Set(body.inputNames(of: out.groups[g].nodes[i].id))
+                out.groups[g].nodes[i].inputs = out.groups[g].nodes[i].inputs.filter { names.contains($0.key) }
+            }
+        }
         return out
     }
 
-    /// Distinct placeholder names of a node's prompt or command, in order of first appearance. A judge's `candidates` and a review's `diff` are excluded.
+    /// Distinct placeholder names of a node's prompt or command, in order of first appearance; a group call's are its group's parameter names. A judge's `candidates` and a review's `diff` are excluded.
     public func inputNames(of id: NodeID) -> [String] {
         guard let n = node(id) else { return [] }
         var texts: [String] = []
@@ -387,6 +404,7 @@ public struct Flow: Codable, Hashable, Sendable {
         case .shell(let c), .gate(let c): texts = [c.command]
         case .review(let c): texts = [c.agent.prompt]; exempt = ["diff"]
         case .mcpTool(let c): texts = []; names = MCPArguments.placeholders(in: c.arguments)
+        case .group(let c): names = group(c.group)?.parameters.map(\.name) ?? []
         case .flowInput, .repo, .pick, .openPR: break
         }
         var seen = Set<String>()

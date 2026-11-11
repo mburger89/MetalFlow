@@ -18,7 +18,7 @@ extension RunEngine {
         case .needsYou, .failed, .completed: break
         default: throw RunEngineError.notRetryable(node)
         }
-        guard let plan = try? run.flow.validate() else { throw RunEngineError.notRetryable(node) }
+        guard let plan = try? run.flow.prepared().plan else { throw RunEngineError.notRetryable(node) }
         try clearSuspension(id)
 
         mutate(id) { run in

@@ -105,6 +105,7 @@ public enum NodeCatalog {
         .judge(PromptConfig(model: "opus", prompt: "", candidates: [], allowedTools: [], maxTurns: nil)),
         .pick,
         .openPR(OpenPRConfig()),
+        .group(GroupCallConfig(group: "group1")),
     ]
 
     /// Every kind, described.
@@ -208,6 +209,14 @@ public enum NodeCatalog {
                     model: "opus",
                     prompt: "You are judging candidate fixes for this issue. Prefer candidates whose tests pass, then the smallest correct diff. Explain briefly, then end with a final line `RECOMMEND: <lane>`.\n\nIssue:\n{issue}\n\nCandidates:\n{candidates}",
                     candidates: [], allowedTools: ["Read"], maxTurns: nil)), x: 984, y: 90))
+        case .group:
+            return NodeTypeInfo(
+                key: "group", title: "Group",
+                summary: "Calls a group defined once in the flow's top-level `groups` list, like calling a function. The group has parameters (the values wired into it), a body of nodes and wires, and one return node; this node's inputs are the group's parameter names, and its output is the return node's output. Wire into it with `input` set to a parameter name, or give the parameter a value in this node's `inputs` map, exactly as for any node. Use it to run the same few steps in several places. Before the flow is checked or run, every call is replaced by a copy of the body (nodes get ids like `call.inner`), so a run shows ordinary steps titled \"<call title> › <inner title>\". Only the settings below go in the node; the group itself goes in `groups` (see the flow guide).",
+                fields: [
+                    NodeConfigField("group", "group id", "The id of an entry in the flow's `groups` list."),
+                ],
+                example: node("group1", "Group 1", .group(GroupCallConfig(group: "group1")), x: 504, y: 270))
         case .pick:
             return NodeTypeInfo(
                 key: "pick", title: "You pick",
@@ -226,13 +235,26 @@ public enum NodeCatalog {
     }
 
     /// The nodes of `flow` that act on the machine or outside it, so a person should read them before approving.
+    /// Nodes inside a group's body count, once per call, with the ID and title they have when the flow runs
+    /// (`call.inner`, "Call title › Inner title"). Works on a flow that does not validate.
     public static func riskyNodes(in flow: Flow) -> [Node] {
-        flow.nodes.filter { node in
-            switch node.kind {
-            case .shell, .gate, .openPR, .mcpTool: return true
-            case .flowInput, .repo, .prompt, .judge, .pick, .review: return false
+        func risky(_ nodes: [Node], idPrefix: String, titlePrefix: String, visiting: [GroupID]) -> [Node] {
+            nodes.flatMap { node -> [Node] in
+                switch node.kind {
+                case .shell, .gate, .openPR, .mcpTool:
+                    var copy = node
+                    copy.id = NodeID(rawValue: idPrefix + node.id.rawValue)
+                    copy.title = titlePrefix + node.title
+                    return [copy]
+                case .group(let call):
+                    guard let def = flow.group(call.group), !visiting.contains(def.id) else { return [] }
+                    return risky(def.nodes, idPrefix: idPrefix + node.id.rawValue + String(NodeID.expansionSeparator),
+                                 titlePrefix: titlePrefix + node.title + " › ", visiting: visiting + [def.id])
+                case .flowInput, .repo, .prompt, .judge, .pick, .review: return []
+                }
             }
         }
+        return risky(flow.nodes, idPrefix: "", titlePrefix: "", visiting: [])
     }
 
     /// How a flow file is laid out, with the rules a model needs that are not per node.
@@ -252,6 +274,13 @@ public enum NodeCatalog {
     Write {{ for a literal {. In an MCP Tool, placeholders go only inside string values of its arguments JSON. In a shell command each value is quoted as one shell word for you. Every placeholder needs exactly one source: \
     a wire into it, or an entry in the node's `inputs` map, whose values are objects with one key: \(EnumFieldDoc.nodeInput.formsText). \
     Both is an error, and neither is an error. Special placeholders: {candidates} in a Judge, {diff} in a Review. A Repo node wired in gives {repo}.
+    groups: optional list of group definitions, each {"id":"group1","name":"Build","nodes":[...],"wires":[...],"parameters":[{"name":"plan","targets":[{"node":"<body node id>","input":"<placeholder>"}]}],"returns":"<body node id>"}. \
+    A group works like a function and is used by a `group` node ({"group":{"_0":{"group":"group1"}}}) that can appear any number of times. \
+    Its body is ordinary nodes and wires (ids unique inside the group). A parameter is a value wired into the call node: a wire into the call with `input` set to the parameter name \
+    (or an entry in the call node's `inputs`) is delivered to every target {node,input}, which is a placeholder of a body node. \
+    `returns` is the one body node whose output the call node outputs. A body may hold only Prompt steps without candidates, Shell, Gate and MCP Tool nodes, and calls of other groups; \
+    never Flow input, Repo, Judge, You pick, Open PR, Review or a fan-out. A group cannot call itself, even through another group. \
+    A Gate in a group should check an agent in the same group. Every call is replaced by a copy of the body before the flow is checked or run.
     Lanes: a Prompt with two or more candidates fans the flow out. Everything downstream of it runs once per lane until a Judge, Pick or Open PR. \
     Wiring from a lane node to a node outside the lanes (the Judge) gathers every lane's output. A flow has at most one fan-out, and a Judge needs one upstream.
     A flow needs exactly one Repo node; use mode exposed (a flow you propose is saved in the library, not in a repo).

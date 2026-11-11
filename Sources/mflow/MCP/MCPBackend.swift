@@ -177,6 +177,7 @@ struct RunSnapshot: Codable, Sendable, Equatable {
         case .openPR?: "open_pr"
         case .review?: "review"
         case .mcpTool?: "mcp_tool"
+        case .group?: "group"
         case nil: "unknown"
         }
     }

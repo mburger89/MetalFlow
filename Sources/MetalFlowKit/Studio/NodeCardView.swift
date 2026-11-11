@@ -23,6 +23,7 @@ extension Node {
         case .openPR: "OPEN PR"
         case .review: "REVIEW"
         case .mcpTool: "MCP TOOL"
+        case .group: "GROUP"
         }
     }
 
@@ -35,6 +36,7 @@ extension Node {
         case .judge: Palette.warn
         case .pick: Color(Hsla.rgb(0xd2a8ff))
         case .openPR: Palette.ok
+        case .group: Palette.accent
         }
     }
 
@@ -52,6 +54,7 @@ extension Node {
         case .review(let c): c.agent.model
         case .mcpTool(let c):
             c.server.isEmpty && c.tool.isEmpty ? "Choose a server and tool" : "\(c.server) \u{00B7} \(c.tool)"
+        case .group(let c): c.group.rawValue
         }
     }
 }

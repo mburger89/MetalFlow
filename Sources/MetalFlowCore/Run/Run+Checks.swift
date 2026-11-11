@@ -19,7 +19,7 @@ extension Run {
     /// Whether the flow has a gate inside the lanes. Only such a gate concludes for a lane (`Lane.gatePassed`);
     /// one outside them runs once, so it can never make a lane's tests "not finished".
     public var hasLaneGate: Bool {
-        guard let scoped = try? flow.validate().laneScoped else { return hasGate }
+        guard let scoped = try? flow.prepared().plan.laneScoped else { return hasGate }
         return flow.nodes.contains { if case .gate = $0.kind { scoped.contains($0.id) } else { false } }
     }
 

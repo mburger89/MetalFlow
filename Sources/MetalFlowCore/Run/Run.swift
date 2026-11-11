@@ -40,10 +40,10 @@ public struct NodeKey: Hashable, Codable, Sendable, CustomStringConvertible {
         if let at = description.lastIndex(of: "@") {
             let node = String(description[..<at])
             let lane = String(description[description.index(after: at)...])
-            guard !lane.isEmpty, NodeID(rawValue: node).isValidIdentifier else { return nil }
+            guard !lane.isEmpty, NodeID(rawValue: node).isValidExpandedIdentifier else { return nil }
             self.init(node: NodeID(rawValue: node), lane: lane)
         } else {
-            guard NodeID(rawValue: description).isValidIdentifier else { return nil }
+            guard NodeID(rawValue: description).isValidExpandedIdentifier else { return nil }
             self.init(node: NodeID(rawValue: description), lane: nil)
         }
     }
