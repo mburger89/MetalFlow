@@ -16,7 +16,7 @@ extension AppModel {
         let file = draft.url?.standardizedFileURL.path
         return order.compactMap { runs[$0] }.filter { run in
             guard run.status != .discarded else { return false }
-            guard let runFile = run.flowFile else { return run.flow.name == draft.flow.name }
+            guard let runFile = run.flowFile else { return run.flow.name == draft.fullFlow.name }
             return runFile.standardizedFileURL.path == file
         }
     }
@@ -157,7 +157,7 @@ extension AppModel {
         let flow: Flow
         let location: FlowLocation
         if let url = draft.url {
-            flow = draft.flow.droppingOrphanBindings()
+            flow = draft.fullFlow.droppingOrphanBindings()
             location = draft.location
             do { try client.saveFlow(flow, to: url) } catch {
                 notice = Notice(error.localizedDescription)
@@ -167,7 +167,7 @@ extension AppModel {
             guard let choice = await askSaveDestination(), self.draft === draft else { return false }
             // The draft can change while the panel is up.
             if case .failure(let error) = draft.validation {
-                notice = Notice("Not saved: \(draft.flow.message(for: error))")
+                notice = Notice("Not saved: \(draft.fullFlow.message(for: error))")
                 return false
             }
             let directory: URL
@@ -175,11 +175,11 @@ extension AppModel {
             case .library: directory = client.libraryDirectory
             case .repo(let root): directory = root.appendingPathComponent(FlowFile.directoryName, isDirectory: true)
             }
-            let name = draft.flow.name
+            let name = draft.fullFlow.name
             let target = await Task.detached { FlowCatalog.newFileURL(name: name, in: directory) }.value
             guard self.draft === draft else { return false }
             if case .library = choice { location = .library(file: target) } else { location = .of(file: target) }
-            let (prepared, note) = FlowCatalog.prepareForSave(draft.flow, destination: location, origin: nil)
+            let (prepared, note) = FlowCatalog.prepareForSave(draft.fullFlow, destination: location, origin: nil)
             flow = prepared
             do { try client.saveFlow(flow, to: target) } catch {
                 notice = Notice(error.localizedDescription)
@@ -232,7 +232,7 @@ extension AppModel {
         guard let choice = await askSaveDestination(.copy(excluding: excluded)), self.draft === draft else { return }
         // The draft can change while the panel is up.
         if case .failure(let error) = draft.validation {
-            notice = Notice("Not copied: \(draft.flow.message(for: error))")
+            notice = Notice("Not copied: \(draft.fullFlow.message(for: error))")
             return
         }
         let directory: URL
@@ -240,12 +240,12 @@ extension AppModel {
         case .library: directory = client.libraryDirectory
         case .repo(let root): directory = root.appendingPathComponent(FlowFile.directoryName, isDirectory: true)
         }
-        let name = draft.flow.name
+        let name = draft.fullFlow.name
         let target = await Task.detached { FlowCatalog.newFileURL(name: name, in: directory) }.value
         guard self.draft === draft else { return }
         let location: FlowLocation
         if case .library = choice { location = .library(file: target) } else { location = .of(file: target) }
-        let (prepared, note) = FlowCatalog.prepareForCopy(draft.flow, destination: location, origin: origin)
+        let (prepared, note) = FlowCatalog.prepareForCopy(draft.fullFlow, destination: location, origin: origin)
         do { try client.saveFlow(prepared, to: target) } catch {
             notice = Notice(error.localizedDescription)
             return
@@ -261,19 +261,19 @@ extension AppModel {
     public var studioLaunch: (fields: [LaunchField], error: String?, canLaunch: Bool) {
         guard let draft else { return ([], nil, false) }
         do {
-            let fields = try draft.flow.launchFields(location: draft.location)
+            let fields = try draft.fullFlow.launchFields(location: draft.location)
             let filled = fields.allSatisfy { !$0.isRequired || !Self.trimmed(studioValue($0)).isEmpty }
             return (fields, nil, filled && !isLaunching)
         } catch {
             if case .invalid = error { return ([], nil, false) }
-            return ([], draft.flow.message(for: error), false)
+            return ([], draft.fullFlow.message(for: error), false)
         }
     }
 
     /// The repo folder name shown read-only for a This repo or Fixed draft; nil for Exposed.
     public var studioResolvedRepo: String? {
         guard let draft else { return nil }
-        for node in draft.flow.nodes {
+        for node in draft.fullFlow.nodes {
             guard case .repo(let config) = node.kind else { continue }
             switch (config.mode, draft.location) {
             case (.thisRepo, .repo(let root, _)): return root.lastPathComponent
@@ -303,7 +303,7 @@ extension AppModel {
         guard let draft, draftIsValid, studioLaunch.canLaunch else { return nil }
         let fields = studioLaunch.fields
         let typed = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, studioValue($0)) })
-        let id = await launchGuarded(flow: draft.flow, location: draft.location, values: typed)
+        let id = await launchGuarded(flow: draft.fullFlow, location: draft.location, values: typed)
         if id != nil, self.draft === draft {
             for field in fields where field.kind != .repo && studioValue(field) == typed[field.name] {
                 studioValues[field.name] = nil

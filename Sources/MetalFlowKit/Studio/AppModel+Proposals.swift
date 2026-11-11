@@ -60,7 +60,7 @@ extension AppModel {
             notice = Notice("Fix the flow's errors before approving it.")
             return false
         }
-        let flow = draft.flow.droppingOrphanBindings()
+        let flow = draft.fullFlow.droppingOrphanBindings()
         let client = client
         let url: URL
         do {
