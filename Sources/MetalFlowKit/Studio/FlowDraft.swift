@@ -78,6 +78,8 @@ public final class FlowDraft {
     }
     /// The node whose inspector title field should take focus when it shows (a call node just made by grouping).
     var titleFocusRequest: NodeID?
+    /// The inspector title field's selection (Character offsets); nil leaves the field's own.
+    var titleSelection: Range<Int>?
     /// The canvas view of each scope left, to come back to.
     @ObservationIgnored var savedGeometry: [[GroupID]: CanvasGeometry] = [:]
     /// The box being drawn, in canvas-local screen points.

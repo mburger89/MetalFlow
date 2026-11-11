@@ -100,9 +100,9 @@ import Testing
         let (_, _, draft, window) = try await fixture()
         draft.canvasSelection = CanvasSelection(nodes: ["a", "b"])
         try await pressG(window)
-        window.typeText("X")
+        window.typeText("Fetch")
         try await window.runUntilIdle()
-        #expect(draft.flow.node("group1")?.title.contains("X") == true, "the title field has the keys")
+        #expect(draft.flow.node("group1")?.title == "Fetch", "the whole title was selected")
     }
 
     @Test func commandGAllowsOneNodeAndFocusesTheNewTitle() async throws {
@@ -115,9 +115,9 @@ import Testing
         #expect(draft.flow.group("group1")?.returns == "b")
         // The inspector shows the title field and typing goes into it.
         _ = try window.element(identifier: "inspector.title")
-        window.typeText("X")
+        window.typeText("Fetch")
         try await window.runUntilIdle()
-        #expect(draft.flow.node("group1")?.title.contains("X") == true, "the title field has the keys")
+        #expect(draft.flow.node("group1")?.title == "Fetch", "the whole title was selected")
         #expect(draft.titleFocusRequest == nil)
     }
 

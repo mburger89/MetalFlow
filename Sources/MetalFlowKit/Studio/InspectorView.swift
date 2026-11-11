@@ -227,7 +227,8 @@ struct NodeInspector: Component {
                 label("Title")
                 TextField("Title", text: Binding(
                     get: { draft.flow.node(id)?.title ?? "" },
-                    set: { value in draft.editNode(id, "title") { $0.title = value } }))
+                    set: { value in draft.editNode(id, "title") { $0.title = value } }),
+                    selectedOffsets: Binding(get: { draft.titleSelection }, set: { draft.titleSelection = $0 }))
                     .focused($titleFocused)
                     .onAppear { takeTitleFocus() }
                     .onChange(of: draft.titleFocusRequest) { _, _ in takeTitleFocus() }
@@ -274,6 +275,7 @@ struct NodeInspector: Component {
     func takeTitleFocus() {
         if draft.titleFocusRequest == node.id {
             titleFocused = true
+            draft.titleSelection = 0..<node.title.count
             draft.titleFocusRequest = nil
         }
     }
