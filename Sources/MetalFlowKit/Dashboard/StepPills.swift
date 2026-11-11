@@ -26,7 +26,7 @@ extension Run {
     /// One pill per flow node in plan order. Done if all its executions succeeded, run if any is running,
     /// fail if any failed, wait otherwise.
     public var stepPills: [StepPill] {
-        let order = (try? flow.validate().order) ?? flow.nodes.map(\.id)
+        let order = (try? flow.executionPlan().order) ?? flow.nodes.map(\.id)
         return order.compactMap { id -> StepPill? in
             guard let node = flow.node(id) else { return nil }
             let states = nodes.filter { $0.key.node == id }.map(\.value.state)

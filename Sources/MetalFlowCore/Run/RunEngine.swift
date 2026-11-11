@@ -529,9 +529,9 @@ public actor RunEngine {
         guard let initial = runs[id] else { throw RunEngineError.unknownRun(id) }
         if initial.status == .needsYou { mutate(id) { $0.status = .running } }
         guard let run = runs[id], run.status == .running else { return }
-        // A stored run holds an expanded flow, so this expands nothing; it still goes through the one path.
+        // A stored run holds an expansion (dotted IDs), so it is planned with executionPlan, not prepared().
         let plan: FlowPlan
-        do { plan = try run.flow.prepared().plan } catch { throw RunEngineError.invalid(error) }
+        do { plan = try run.flow.executionPlan() } catch { throw RunEngineError.invalid(error) }
         let laneNodes = plan.order.filter { plan.laneScoped.contains($0) }
 
         // Non-lane nodes that feed lanes must run before them; the rest (judge, pick, ...) run after.

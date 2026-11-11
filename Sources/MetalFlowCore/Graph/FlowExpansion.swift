@@ -21,8 +21,19 @@ extension Node {
 extension Flow {
     /// Expands the flow and validates the result. Every caller that validates, plans, computes launch fields or
     /// launches a flow goes through here (directly, or through `validate()`/`launchFields(location:)`, which call it).
+    /// Strict about a person's IDs: a node ID with a `.` is `invalidNodeID`, as it always was.
     public func prepared() throws(FlowError) -> PreparedFlow {
-        let flow = try expanded()
+        try preparedExpansion(of: try expanded())
+    }
+
+    /// The plan of a flow a run stored, which is already an expansion: no group calls, and IDs such as `call.inner`.
+    /// This is the way in for everything that re-validates `run.flow` (the engine, retry, follow-up, the run views).
+    /// It accepts the dotted IDs of an expansion, so it is not for a flow a person wrote; `prepared()` is.
+    public func executionPlan() throws(FlowError) -> FlowPlan {
+        try preparedExpansion(of: try expansion()).plan
+    }
+
+    private func preparedExpansion(of flow: Flow) throws(FlowError) -> PreparedFlow {
         let plan = try flow.validateExpanded()
         try flow.checkGroupGates(plan)
         return PreparedFlow(flow: flow, plan: plan)
@@ -35,6 +46,12 @@ extension Flow {
     /// The result has no groups, and expanding it again changes nothing, as for any flow with no groups.
     /// Throws for a malformed group (see `FlowError`'s group cases) and for a call that is missing a parameter value.
     public func expanded() throws(FlowError) -> Flow {
+        for n in nodes where !n.id.isValidIdentifier { throw .invalidNodeID(n.id) }
+        return try expansion()
+    }
+
+    /// `expanded()` without the check of the nodes' own IDs, for a flow that already is an expansion.
+    private func expansion() throws(FlowError) -> Flow {
         if groups.isEmpty && !nodes.contains(where: \.isGroupCall) { return self }
         try validateGroups()
         var out = self
@@ -47,10 +64,8 @@ extension Flow {
         return out
     }
 
-    /// Checks every group definition and the user's own IDs. Runs only for a flow that has groups, so an expansion
-    /// (whose IDs contain `.`) is not checked as if a person had written them.
+    /// Checks every group definition.
     private func validateGroups() throws(FlowError) {
-        for n in nodes where !n.id.isValidIdentifier { throw .invalidNodeID(n.id) }
         var groupIDs = Set<GroupID>()
         for g in groups {
             if !NodeID(rawValue: g.id.rawValue).isValidIdentifier { throw .invalidGroupID(g.id) }
@@ -100,12 +115,18 @@ extension Flow {
         for g in groups { try visit(g.id) }
     }
 
+    /// The start of the `input` name on a wire that only orders execution (a body leaf into whatever follows its call).
+    /// It begins with `~`, which no placeholder can (`[A-Za-z_]...`), and ends with the leaf's ID, so it can never
+    /// be a real input and never repeats on one target.
+    static let leafOrderingPrefix = "~after:"
+
     /// Replaces one call node with a copy of its group's body, one level deep (calls inside the body stay calls).
     /// `nodeID` names each body node in the result, `title` and `position` set its title and position. Nodes and
     /// wires keep their order; the body takes the call's place in `nodes`. `requireParameters` false lets a call with
-    /// a parameter that has no value through (ungrouping a half-wired call).
+    /// a parameter that has no value through (ungrouping a half-wired call). `orderLeaves` false leaves out the
+    /// ordering edges that make whatever follows the call wait for every body node (see `leafOrderingPrefix`).
     func inlining(call callID: NodeID, nodeID: (NodeID) -> NodeID, title: (Node) -> String,
-                  position: (Node) -> Point, requireParameters: Bool = true) throws(FlowError) -> Flow {
+                  position: (Node) -> Point, requireParameters: Bool = true, orderLeaves: Bool = true) throws(FlowError) -> Flow {
         guard let call = node(callID), case .group(let config) = call.kind, let index = nodes.firstIndex(where: { $0.id == callID })
         else { return self }
         guard let def = group(config.group) else { throw .unknownGroup(callID, config.group) }
@@ -144,6 +165,8 @@ extension Flow {
         let hasInbound = Set(def.wires.map(\.to))
         let roots = def.nodes.map(\.id).filter { !hasInbound.contains($0) }
         let returned = nodeID(def.returns)
+        let hasOutbound = Set(def.wires.map(\.from))
+        let leaves = orderLeaves ? def.nodes.map(\.id).filter { !hasOutbound.contains($0) && $0 != def.returns } : []
         var out = self
         out.nodes.replaceSubrange(index...index, with: body)
         out.wires = []
@@ -151,6 +174,13 @@ extension Flow {
             let from = w.from == callID ? returned : w.from
             guard w.to == callID else {
                 out.wires.append(Wire(from: from, to: w.to, input: w.input))
+                // A call finishes as a whole: what follows it also waits for every body step that nothing else waits for.
+                if w.from == callID {
+                    for leaf in leaves {
+                        let order = Wire(from: nodeID(leaf), to: w.to, input: Self.leafOrderingPrefix + nodeID(leaf).rawValue)
+                        if !out.wires.contains(order) { out.wires.append(order) }
+                    }
+                }
                 continue
             }
             if let p = def.parameters.first(where: { $0.name == w.input }) {

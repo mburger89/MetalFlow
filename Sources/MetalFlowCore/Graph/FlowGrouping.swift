@@ -129,7 +129,7 @@ extension Flow {
         guard var out = try? inlining(
             call: callID, nodeID: { newID[$0] ?? $0 }, title: { $0.title },
             position: { n in Point(x: n.position.x - bodyCentre.x + call.position.x, y: n.position.y - bodyCentre.y + call.position.y) },
-            requireParameters: false)
+            requireParameters: false, orderLeaves: false)
         else { return nil }
         if out.callCount(of: def.id) == 0 { out.groups.removeAll { $0.id == def.id } }
         return out

@@ -17,7 +17,7 @@ extension Run {
         guard let node = nodes[key], node.state == .succeeded, node.sessionID != nil else { return false }
         // A step before the candidates split would reset every lane and restart them on worktrees that already hold
         // the earlier attempt's commits.
-        guard let plan = try? flow.prepared().plan else { return false }
+        guard let plan = try? flow.executionPlan() else { return false }
         if key.lane == nil {
             var children: [NodeID: [NodeID]] = [:]
             for w in flow.wires { children[w.from, default: []].append(w.to) }
@@ -46,7 +46,7 @@ extension RunEngine {
         defer { releaseLockIfIdle(id) }
         guard let run = runs[id], !picking.contains(id), !deciding.contains(id),
               run.canFollowUp(node) else { throw RunEngineError.notFollowable(node) }
-        guard let plan = try? run.flow.prepared().plan else { throw RunEngineError.notFollowable(node) }
+        guard let plan = try? run.flow.executionPlan() else { throw RunEngineError.notFollowable(node) }
         if let blocked = followUpBlocker(node, in: run, plan: plan) { throw RunEngineError.followUpBlocked(blocked) }
         try clearSuspension(id)
 

@@ -80,7 +80,7 @@ extension NodeOverlay {
     /// The nodes whose state is per lane: those of the run's own flow, or, if that flow does not validate,
     /// those with lane-keyed states in the run.
     static func laneScoped(_ run: Run) -> Set<NodeID> {
-        if let plan = try? run.flow.validate() { return plan.laneScoped }
+        if let plan = try? run.flow.executionPlan() { return plan.laneScoped }
         return Set(run.nodes.keys.filter { $0.lane != nil }.map(\.node))
     }
 

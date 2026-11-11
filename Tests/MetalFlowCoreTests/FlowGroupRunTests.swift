@@ -48,6 +48,28 @@ import Testing
         #expect(run.flow.node("c2.b")?.title == "Second › B")
     }
 
+    @Test func whatFollowsAGroupStartsOnlyAfterEveryBodyStepIsDone() async throws {
+        let h = try Harness()
+        // fast is returned; slow is a second leaf that takes a second and leaves a file behind.
+        let body = GroupDef(
+            id: "g1", name: "Two leaves",
+            nodes: [shell("fast", "echo FAST"), shell("slow", "sleep 1; echo done > slow.txt")],
+            wires: [], parameters: [], returns: "fast")
+        let flow = Flow(name: "Leaves", nodes: [
+            Node(id: "repo", title: "Repo", kind: .repo(RepoConfig(mode: .thisRepo)), position: Point(x: 0, y: 0)),
+            shell("after", "test -f slow.txt && echo SAW-SLOW:{r}"),
+            Node(id: "c1", title: "Two", kind: .group(GroupCallConfig(group: "g1")), position: Point(x: 0, y: 0)),
+        ], wires: [Wire(from: "c1", to: "after", input: "r")], groups: [body])
+        let id = try await h.engine.launch(flow: flow, location: h.repoLocation, values: ["repo": h.repo.url.path])
+        let run = await h.settled(id)
+        #expect(run.status == .completed)
+        let slowEnded = try #require(run.nodes[NodeKey(node: "c1.slow")]?.endedAt)
+        let afterStarted = try #require(run.nodes[NodeKey(node: "after")]?.startedAt)
+        #expect(afterStarted >= slowEnded)
+        let output = try #require(run.nodes[NodeKey(node: "after")]?.output)
+        #expect(output.contains("SAW-SLOW:") && output.contains("FAST"))
+    }
+
     @Test func aFailedStepInsideAGroupCanBeRetried() async throws {
         let h = try Harness()
         let check = GroupDef(id: "g1", name: "Check", nodes: [Node(id: "a", title: "A", kind: .gate(ShellConfig(command: "test -f ok.txt")), position: Point(x: 0, y: 0))], wires: [], parameters: [], returns: "a")

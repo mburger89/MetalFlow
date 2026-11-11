@@ -164,7 +164,7 @@ public enum NodeCatalog {
         case .shell:
             return NodeTypeInfo(
                 key: "shell", title: "Shell",
-                summary: "Runs a shell command with /bin/sh in the run's worktree (inside a lane, that lane's worktree). It runs on the user's machine with their permissions, so keep it to what the flow needs. Each {name} is replaced by the input's value quoted as one shell word, so never put quotes around it. Its output is \"exit <code>\" followed by the last lines of the command's output. A non-zero exit fails the node and stops the run (use a Gate when failure should be judged instead). Inputs come from wires or the `inputs` map.",
+                summary: "Runs a shell command with /bin/sh in the run's worktree (inside a lane, that lane's worktree). It runs on the user's machine with their permissions, so keep it to what the flow needs. Each {name} is replaced by the input's value quoted as one shell word, so never put quotes around it. Its output is \"exit <code>\" followed by the last lines of the command's output. The node succeeds whatever the exit code: a non-zero exit does not fail it or stop the run, and later nodes just see \"exit 1\" and the output in their input. Use a Gate when a failing command must count as failure. Only a command that cannot be started fails the node. Inputs come from wires or the `inputs` map.",
                 fields: [
                     NodeConfigField("command", "string", "The command line, run by /bin/sh -c."),
                     NodeConfigField("fixAttempts", "integer", required: false, defaultValue: "0", "Unused by a Shell node; leave it out."),
@@ -173,7 +173,7 @@ public enum NodeCatalog {
         case .gate:
             return NodeTypeInfo(
                 key: "gate", title: "Gate",
-                summary: "A shell command that must succeed, such as the test suite. Runs like a Shell node. Inside lanes it marks each candidate's gate as passed or failed (a failing candidate stays visible and the judge and the person see the result) instead of stopping the run. When fixAttempts is above 0 and the command fails, the agent that wrote the candidate is sent back with the failure output and the gate runs again, up to that many times. Outside lanes a failing gate stops the run. Place it after the Prompt whose work it checks.",
+                summary: "A shell command that must succeed, such as the test suite. Runs like a Shell node, but unlike a Shell node a non-zero exit counts as failure. Inside lanes it marks each candidate's gate as passed or failed (a failing candidate stays visible and the judge and the person see the result) instead of stopping the run. When fixAttempts is above 0 and the command fails, the agent that wrote the candidate is sent back with the failure output and the gate runs again, up to that many times. Outside lanes a failing gate stops the run. Place it after the Prompt whose work it checks.",
                 fields: [
                     NodeConfigField("command", "string", "The command line, run by /bin/sh -c. Exit status 0 means passed."),
                     NodeConfigField("fixAttempts", "integer", required: false, defaultValue: "0", "How many times a failure may send the writing agent back to fix it before the gate gives up."),

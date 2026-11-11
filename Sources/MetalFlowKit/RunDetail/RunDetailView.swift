@@ -141,7 +141,7 @@ struct StepsSection: Component {
 
     /// One row per execution, in plan order. A node with no execution yet is one waiting row.
     static func rows(_ run: Run) -> [Row] {
-        let order = (try? run.flow.validate().order) ?? run.flow.nodes.map(\.id)
+        let order = (try? run.flow.executionPlan().order) ?? run.flow.nodes.map(\.id)
         var rows: [Row] = []
         for id in order {
             guard let node = run.flow.node(id) else { continue }

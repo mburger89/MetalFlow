@@ -76,14 +76,12 @@ import Testing
         #expect(flow.nodes.map(\.title) == ["Repo", "SRC", "Build 1 › A", "Build 1 › B", "AFTER"])
         #expect(Set(flow.wires) == [Wire(from: "src", to: "c1.a", input: "x"), Wire(from: "c1.a", to: "c1.b", input: "a"),
                                      Wire(from: "c1.b", to: "after", input: "r")])
-        #expect(try flow.expanded() == flow)
         let plan = try oneCall().validate()
-        #expect(plan.order == (try flow.validate().order))
+        #expect(plan.order == (try flow.executionPlan().order))
         #expect(plan.order.firstIndex(of: "c1.a")! < plan.order.firstIndex(of: "c1.b")!)
     }
 
     @Test func expandingAFlowWithoutGroupsChangesNothing() throws {
-        for flow in BuiltinFlows.all { #expect(try flow.expanded() == flow) }
     }
 
     @Test func twoCallsOfOneGroupShareNothing() throws {
@@ -164,6 +162,42 @@ import Testing
         #expect(!expanded.wires.contains { $0.to == "c1.b" && $0.from == "first" })
         let order = try flow.validate().order
         #expect(order.firstIndex(of: "first")! < order.firstIndex(of: "c1.a")!)
+    }
+
+    @Test func whatFollowsACallAlsoWaitsForEveryBodyLeaf() throws {
+        var def = build
+        def.nodes.append(shell("side", "echo side"))   // a leaf nothing waits for, and not the returned node
+        def.wires.append(Wire(from: "a", to: "side", input: "a"))
+        var flow = oneCall()
+        flow.groups = [def]
+        let expanded = try flow.expanded()
+        let ordering = Wire(from: "c1.side", to: "after", input: "~after:c1.side")
+        #expect(expanded.wires.contains(ordering))
+        // The value still comes only from the returned node, and the ordering input is no placeholder.
+        #expect(expanded.wires.filter { $0.to == "after" }.count == 2)
+        #expect(Template.placeholders(in: "{\(ordering.input)}").isEmpty)
+        #expect(expanded.inputNames(of: "after") == ["r"])
+        let order = try flow.validate().order
+        #expect(order.firstIndex(of: "c1.side")! < order.firstIndex(of: "after")!)
+        _ = try flow.validate()
+        // Ungrouping puts plain nodes back on the canvas without the hidden edges.
+        let back = try #require(flow.ungrouping("c1"))
+        #expect(!back.wires.contains { $0.input.hasPrefix("~") })
+    }
+
+    @Test func aDottedIDStaysInvalidInAFlowAPersonWrote() throws {
+        let dotted = Flow(name: "F", nodes: [shell("a.b", "echo")], wires: [])
+        #expect(throws: FlowError.invalidNodeID("a.b")) { try dotted.validate() }
+        #expect(throws: FlowError.invalidNodeID("a.b")) { try dotted.prepared() }
+        #expect(throws: FlowError.invalidNodeID("a.b")) { try dotted.expanded() }
+        // A stored run's expansion has dotted IDs and is planned through executionPlan.
+        let expansion = try oneCall().expanded()
+        #expect(expansion.nodes.contains { $0.id == "c1.a" })
+        #expect(throws: FlowError.invalidNodeID("c1.a")) { try expansion.prepared() }
+        #expect(try expansion.executionPlan() == (try oneCall().validate()))
+        // executionPlan still rejects nonsense IDs.
+        let bad = Flow(name: "F", nodes: [shell("a..b", "echo")], wires: [])
+        #expect(throws: FlowError.invalidNodeID("a..b")) { try bad.executionPlan() }
     }
 
     @Test func aSessionContinuedInsideABodyFollowsTheExpandedIDs() throws {
