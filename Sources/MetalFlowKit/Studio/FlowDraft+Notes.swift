@@ -117,7 +117,7 @@ extension FlowDraft {
         let text = committedText(edit)
         if joins {
             guard let i = flow.notes.firstIndex(where: { $0.id == edit.id }), flow.notes[i].text != text else { return }
-            var updated = flow
+            var updated = fullFlow
             updated.notes[i].text = text
             replaceFlowWithoutHistory(updated)
             lastEditName = nil

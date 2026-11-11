@@ -87,7 +87,7 @@ struct CanvasSurface: Component {
             .onEnded { draft.pinchEnded($0) })
         .focusable(true, interactions: .edit)
         .hoverKeyRegion()
-        .onKeyPress { Self.key($0, draft) }
+        .onKeyPress { Self.key($0, draft, model) }
         .gesture(DragGesture(minimumDistance: Pixels(3))
             .onChanged { draft.primaryDragChanged($0) }
             .onEnded { draft.primaryDragEnded($0) }
@@ -103,14 +103,15 @@ struct CanvasSurface: Component {
     }
 
     /// Delete and Backspace remove the selection; ⌘A selects every node and note, Esc clears the selection; ⌘Z undoes,
-    /// ⇧⌘Z redoes; Tab opens the node search; N adds a note at the pointer. Only reached while the canvas has focus or
+    /// ⇧⌘Z redoes; Tab opens the node search; N adds a note at the pointer; ⌘G groups the selected nodes and ⇧⌘G
+    /// ungroups the selected call; Return opens the selected call's group and Esc, with nothing selected, closes it. Only reached while the canvas has focus or
     /// the pointer is over it with nothing focused, so typing in an inspector field never lands here.
     @MainActor
-    static func key(_ press: KeyPress, _ draft: FlowDraft) -> KeyPress.Result {
+    static func key(_ press: KeyPress, _ draft: FlowDraft, _ model: AppModel? = nil) -> KeyPress.Result {
         // A drag under way owns the canvas: a key that changes the flow would push a step the drag then repeats.
         if draft.isGestureActive {
             let mutating = press.key == .delete || press.key == .deleteForward || press.key == .tab
-                || press.key == .escape || ["n", "a", "z"].contains(press.key.character.lowercased())
+                || press.key == .escape || press.key == .return || ["n", "a", "z", "g"].contains(press.key.character.lowercased())
             return mutating ? .handled : .ignored
         }
         if press.key == .delete || press.key == .deleteForward {
@@ -123,12 +124,27 @@ struct CanvasSurface: Component {
             return .handled
         }
         if press.key.character.lowercased() == "n", press.modifiers.isEmpty {
-            draft.addNote(at: draft.pointer)
+            if draft.scope.isEmpty { draft.addNote(at: draft.pointer) }
             return .handled
         }
+        if press.key == .return, press.modifiers.isEmpty {
+            return draft.openSelectedGroup() ? .handled : .ignored
+        }
         if press.key == .escape {
-            guard !draft.canvasSelection.isEmpty else { return .ignored }
+            if draft.canvasSelection.isEmpty {
+                guard !draft.scope.isEmpty else { return .ignored }
+                draft.closeScope()
+                return .handled
+            }
             draft.clearSelection()
+            return .handled
+        }
+        if press.key.character.lowercased() == "g", press.modifiers.contains(.command) {
+            if press.modifiers.contains(.shift) {
+                draft.ungroupSelection()
+            } else if let message = draft.groupSelection() {
+                model?.notice = Notice(message)
+            }
             return .handled
         }
         if press.key.character.lowercased() == "a", press.modifiers.contains(.command) {
@@ -169,7 +185,7 @@ extension FlowDraft {
             if let (id, side) = geometry.hitPort(at: start, in: flow), side == .output {
                 dragMode = .wire(id)
             } else if let hit = hit(at: start) {
-                dragStartFlow = flow
+                dragStartFlow = fullFlow
                 if case .note(let id, .handle) = hit, let note = flow.notes.first(where: { $0.id == id }) {
                     dragMode = .resize(id, origin: geometry.noteRect(note))
                 } else {
@@ -252,6 +268,7 @@ struct CanvasLayers: Component {
     var content: some ElementGroup {
         let g = draft.geometry
         let draft = draft
+        let flow = draft.flow
         let run = run, scoped = laneScoped
         ZStack(alignment: .topLeading) {
             ForEach(CanvasLayer.drawOrder, id: \.self) { layer in
@@ -261,14 +278,14 @@ struct CanvasLayers: Component {
                 case .frames:
                     NoteLayer(draft: draft, frames: true)
                 case .wires:
-                    WireLayer(flow: draft.flow, geometry: g, selection: draft.canvasSelection.nodes,
+                    WireLayer(flow: flow, geometry: g, selection: draft.canvasSelection.nodes,
                               selectedWire: draft.selectedWire, pending: draft.pendingWire, size: size)
                 case .stickies:
                     NoteLayer(draft: draft, frames: false)
                 case .nodes:
                     NodeLayer(draft: draft, run: run, laneScoped: scoped)
                 case .ports:
-                    PortLayer(flow: draft.flow, geometry: g, size: size)
+                    PortLayer(flow: flow, geometry: g, size: size)
                 case .box:
                     if let box = draft.selectionBox {
                         SelectionBoxView(rect: box)
@@ -288,11 +305,19 @@ struct NodeLayer: Component {
     var content: some ElementGroup {
         let g = draft.geometry
         let selection = draft.canvasSelection.nodes
+        let flow = draft.flow
+        let returns = draft.currentGroup?.returns
+        // The run's states are of the whole flow's nodes: inside an open group there is nothing to show them on.
+        let run = draft.scope.isEmpty ? run : nil
         ZStack(alignment: .topLeading) {
-            ForEach(draft.flow.nodes, id: \.id) { node in
+            ForEach(flow.nodes, id: \.id) { node in
                 NodeCardView(
                     node: node, zoom: g.zoom, selected: selection.contains(node.id),
-                    overlay: run.map { NodeOverlay.make(node: node, run: $0, laneScoped: laneScoped.contains(node.id)) })
+                    overlay: run.flatMap { run in
+                        if case .group = node.kind { NodeOverlay.makeCall(node: node, run: run) }
+                        else { NodeOverlay.make(node: node, run: run, laneScoped: laneScoped.contains(node.id)) }
+                    },
+                    group: flow.callee(of: node.id), returns: node.id == returns)
                     .equatable()
             }
         }

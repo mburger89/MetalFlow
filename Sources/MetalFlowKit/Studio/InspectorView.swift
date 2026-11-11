@@ -147,8 +147,20 @@ struct InspectorView: Component {
 
     var content: some ElementGroup {
         VStack(alignment: .leading, spacing: Spacing.md) {
+            if let group = draft.currentGroup {
+                let uses = draft.openGroupUses
+                Text(verbatim: "Used \(uses) \(uses == 1 ? "time" : "times") in this flow")
+                    .font(size: 12).foregroundColor(Palette.muted)
+                    .accessibilityIdentifier("inspector.group.uses")
+                Text(verbatim: "Editing \u{201C}\(group.name)\u{201D}: every call changes with it.")
+                    .font(size: 12).foregroundColor(Palette.muted)
+            }
             if let id = draft.selection, let node = draft.flow.node(id) {
-                NodeInspector(model: model, draft: draft, node: node, repos: repos)
+                if id.isParameterNode {
+                    ParameterInspector(node: node)
+                } else {
+                    NodeInspector(model: model, draft: draft, node: node, repos: repos)
+                }
             } else if draft.canvasSelection.count > 1 {
                 Text(verbatim: "\(draft.canvasSelection.count) selected").font(size: 13).foregroundColor(Palette.text)
                     .accessibilityIdentifier("inspector.selectionCount")
@@ -194,6 +206,7 @@ struct NodeInspector: Component {
     let draft: FlowDraft
     let node: Node
     var repos: [URL] = []
+    @FocusState var titleFocused: Bool
 
     var content: some ElementGroup {
         let id = node.id
@@ -201,10 +214,23 @@ struct NodeInspector: Component {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: Spacing.md) {
                 Text(verbatim: node.kindLabel).font(size: 11).foregroundColor(Palette.muted)
+                if draft.currentGroup != nil {
+                    if draft.currentGroup?.returns == id {
+                        Text(verbatim: "This node's output is what the group returns.").font(size: 12).foregroundColor(Palette.ok)
+                            .accessibilityIdentifier("inspector.group.returns")
+                    } else {
+                        Button("Return this value") { draft.setReturn(id) }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("inspector.group.return")
+                    }
+                }
                 label("Title")
                 TextField("Title", text: Binding(
                     get: { draft.flow.node(id)?.title ?? "" },
                     set: { value in draft.editNode(id, "title") { $0.title = value } }))
+                    .focused($titleFocused)
+                    .onAppear { takeTitleFocus() }
+                    .onChange(of: draft.titleFocusRequest) { _, _ in takeTitleFocus() }
                     .accessibilityIdentifier("inspector.title")
                 label("Id")
                 Text(verbatim: id.rawValue).font(Theme.mono(12)).foregroundColor(Palette.muted)
@@ -225,8 +251,7 @@ struct NodeInspector: Component {
                         .accessibilityIdentifier("inspector.command")
                     if case .gate = node.kind { FixAttemptsFields(draft: draft, id: id) }
                 case .mcpTool: MCPToolFields(model: model, draft: draft, id: id)
-                case .group:
-                    Text(verbatim: "Runs a group of nodes.").font(size: 12).foregroundColor(Palette.muted)
+                case .group: GroupCallFields(draft: draft, id: id)
                 case .pick:
                     Text(verbatim: "Waits for you to pick a candidate.").font(size: 12).foregroundColor(Palette.muted)
                 case .openPR:
@@ -243,6 +268,14 @@ struct NodeInspector: Component {
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// Takes focus for the title when grouping asked for it for this node.
+    func takeTitleFocus() {
+        if draft.titleFocusRequest == node.id {
+            titleFocused = true
+            draft.titleFocusRequest = nil
+        }
     }
 
     static func command(_ draft: FlowDraft, _ id: NodeID) -> String {
@@ -303,7 +336,7 @@ extension Node {
     /// Whether the node has placeholders to bind: prompt, judge, review, shell and gate.
     var acceptsInputs: Bool {
         switch kind {
-        case .prompt, .judge, .shell, .gate, .review, .mcpTool: true
+        case .prompt, .judge, .shell, .gate, .review, .mcpTool, .group: true
         default: false
         }
     }
@@ -907,5 +940,61 @@ struct MCPToolFields: Component {
     static func setServer(_ draft: FlowDraft, _ id: NodeID, _ value: String) {
         draft.mcpTools[id] = nil
         draft.editMCPTool(id, "mcpServer") { $0.server = value }
+    }
+}
+
+/// A call node: the group it calls, and buttons to open it and to put its nodes back on the canvas. Its parameters are
+/// the inputs listed below, wired or bound like those of any node.
+struct GroupCallFields: Component {
+    let draft: FlowDraft
+    let id: NodeID
+
+    var content: some ElementGroup {
+        let draft = draft, id = id
+        let group = draft.flow.callee(of: id)
+        if let group {
+            Text(verbatim: "\(group.name) \u{00B7} \(group.nodes.count) \(group.nodes.count == 1 ? "step" : "steps")")
+                .font(size: 12).foregroundColor(Palette.body)
+                .accessibilityIdentifier("inspector.group.name")
+            Text(verbatim: "Used \(draft.fullFlow.callCount(of: group.id)) \(draft.fullFlow.callCount(of: group.id) == 1 ? "time" : "times") in this flow")
+                .font(size: 12).foregroundColor(Palette.muted)
+                .accessibilityIdentifier("inspector.group.callCount")
+            HStack(spacing: Spacing.sm) {
+                Button("Open group") { draft.openGroup(id) }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("inspector.group.open")
+                Button("Ungroup") { draft.ungroupSelection() }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("inspector.group.ungroup")
+            }
+        } else {
+            Text(verbatim: "This group is not defined in the flow.").font(size: 12).foregroundColor(Palette.bad)
+                .accessibilityIdentifier("inspector.group.missing")
+        }
+    }
+}
+
+/// A group's parameter, as shown inside the open group: where the value the caller passes in is wired to.
+struct ParameterInspector: Component {
+    let node: Node
+
+    var content: some ElementGroup {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: Spacing.md) {
+                Text(verbatim: "PARAMETER").font(size: 11).foregroundColor(Palette.muted)
+                if node.id == .newParameter {
+                    Text(verbatim: "Wire from here to a node's input to add a parameter to the group.")
+                        .font(size: 12).foregroundColor(Palette.muted)
+                        .accessibilityIdentifier("inspector.parameter.new")
+                } else {
+                    Text(verbatim: node.title).font(Theme.mono(13)).foregroundColor(Palette.text)
+                        .accessibilityIdentifier("inspector.parameter.name")
+                    Text(verbatim: "The value each call passes in. Wire it to the inputs that use it; Delete removes the parameter.")
+                        .font(size: 12).foregroundColor(Palette.muted)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

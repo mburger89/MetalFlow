@@ -50,6 +50,7 @@ extension FlowDraft {
         switch entry {
         case .node(let kind): .node(addNode(kind))
         case .note: .note(addNote())
+        case .group(let id, _): .node(addGroupCall(id) ?? NodeID(rawValue: ""))
         }
     }
 
@@ -59,6 +60,7 @@ extension FlowDraft {
         switch entry {
         case .node(let kind): .node(addNode(kind, centredAt: point))
         case .note: .note(addNote(at: point))
+        case .group(let id, _): .node(addGroupCall(id, centredAt: point) ?? NodeID(rawValue: ""))
         }
     }
 
@@ -122,7 +124,7 @@ extension FlowDraft {
     /// The palette entries whose label contains the query, ignoring case, in palette order.
     var nodeSearchMatches: [PaletteEntry] {
         let query = nodeSearch?.query ?? ""
-        return PaletteEntry.groups.flatMap(\.items).filter { $0.matches(query) }
+        return paletteGroups.flatMap(\.items).filter { $0.matches(query) }
     }
 
     /// Opens the pane at the pointer, or at the canvas centre when the pointer is elsewhere. A node it adds lands
@@ -177,7 +179,7 @@ extension FlowDraft {
 
     /// The palette groups with only the entries matching `paletteFilter`, groups with none left out.
     var visiblePaletteGroups: [(title: String, items: [PaletteEntry])] {
-        PaletteEntry.groups.compactMap { group in
+        paletteGroups.compactMap { group in
             let items = group.items.filter { $0.matches(paletteFilter) }
             return items.isEmpty ? nil : (group.title, items)
         }

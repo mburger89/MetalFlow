@@ -25,6 +25,7 @@ extension FlowDraft {
         switch hit(at: geometry.toCanvas(location)) {
         case .node(let id):
             canvasSelection = canvasSelection.applying([id], mode: mode)
+            if clickCount >= 2, mode == .replace { openGroup(id) }
         case .note(let id, _):
             canvasSelection = canvasSelection.applying([], notes: [id], mode: mode)
             if clickCount >= 2, mode == .replace { beginEditingNote(id) }

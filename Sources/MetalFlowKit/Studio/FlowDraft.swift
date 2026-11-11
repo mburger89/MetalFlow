@@ -10,9 +10,18 @@ public final class FlowDraft {
     /// The most undo steps kept.
     public static let historyLimit = 100
 
-    /// The flow as edited.
+    /// The whole flow as edited: what is saved, validated, launched and undone.
+    public private(set) var fullFlow: Flow {
+        didSet { validation = Self.validate(fullFlow) }
+    }
+    /// The group bodies opened, outermost first; empty at the top level. View state: never undone, never saved.
+    public internal(set) var scope: [GroupID] = []
+    /// What the canvas, palette and inspector show and edit: the whole flow at the top level, and inside an open group
+    /// its body (with a node per parameter), see `Flow.scoped(to:)`. Setting it writes the change back into the whole
+    /// flow without an undo step.
     public private(set) var flow: Flow {
-        didSet { validation = Self.validate(flow) }
+        get { scope.last.map { fullFlow.scoped(to: $0) } ?? fullFlow }
+        set { fullFlow = scope.last.map { fullFlow.settingScope($0, to: newValue) } ?? newValue }
     }
     /// Where the flow lives: the built-in, not yet saved, a library file or a repo's `.flows` file.
     public var location: FlowLocation
@@ -33,7 +42,7 @@ public final class FlowDraft {
     /// The flow as last loaded or saved.
     public private(set) var lastSavedFlow: Flow
     /// Whether the flow differs from the one last loaded or saved. Undoing back to it makes the draft clean.
-    public var isDirty: Bool { flow != lastSavedFlow || pendingNoteEditChangesFlow }
+    public var isDirty: Bool { fullFlow != lastSavedFlow || pendingNoteEditChangesFlow }
     /// The plan, or why the flow cannot run. Recomputed on every change.
     public private(set) var validation: Result<FlowPlan, FlowError>
     /// Earlier states of the flow, oldest first.
@@ -67,6 +76,10 @@ public final class FlowDraft {
             }
         }
     }
+    /// The node whose inspector title field should take focus when it shows (a call node just made by grouping).
+    var titleFocusRequest: NodeID?
+    /// The canvas view of each scope left, to come back to.
+    @ObservationIgnored var savedGeometry: [[GroupID]: CanvasGeometry] = [:]
     /// The box being drawn, in canvas-local screen points.
     var selectionBox: CanvasRect?
     /// The wire being dragged out of an out-port: its source and the pointer, in canvas-local screen points.
@@ -117,7 +130,7 @@ public final class FlowDraft {
 
     /// Creates a draft.
     public init(flow: Flow, location: FlowLocation) {
-        self.flow = flow
+        self.fullFlow = flow
         self.lastSavedFlow = flow
         self.location = location
         self.validation = Self.validate(flow)
@@ -136,13 +149,22 @@ public final class FlowDraft {
         apply(name, coalescing: true, change)
     }
 
-    /// Applies a change; `coalescing` lets it join the previous edit of the same name.
-    func apply(_ name: String, coalescing: Bool, _ change: (inout Flow) -> Void) {
-        var updated = flow
-        change(&updated)
-        guard updated != flow else { return }
+    /// Applies a change; `coalescing` lets it join the previous edit of the same name. The change sees `flow`, the
+    /// open group's body when one is open; with `whole` it sees the whole flow instead.
+    func apply(_ name: String, coalescing: Bool, whole: Bool = false, _ change: (inout Flow) -> Void) {
+        let updated: Flow
+        if whole || scope.isEmpty {
+            var copy = fullFlow
+            change(&copy)
+            updated = copy
+        } else {
+            var copy = flow
+            change(&copy)
+            updated = fullFlow.settingScope(scope[scope.count - 1], to: copy)
+        }
+        guard updated != fullFlow else { return }
         if coalescing, lastEditName == name, let before = undoStack.last, redoStack.isEmpty {
-            flow = updated
+            fullFlow = updated
             if updated == before {
                 // The burst reverted itself: its step is gone and must not absorb the next keystroke.
                 undoStack.removeLast()
@@ -150,8 +172,8 @@ public final class FlowDraft {
             }
             return
         }
-        pushUndo(flow)
-        flow = updated
+        pushUndo(fullFlow)
+        fullFlow = updated
         lastEditName = coalescing ? name : nil
     }
 
@@ -165,7 +187,7 @@ public final class FlowDraft {
     func takeLastUndoState() -> Flow? { undoStack.popLast() }
 
     /// Replaces the flow without an undo step; the caller keeps the history consistent.
-    func replaceFlowWithoutHistory(_ updated: Flow) { flow = updated }
+    func replaceFlowWithoutHistory(_ updated: Flow) { fullFlow = updated }
 
     /// Whether a drag is under way, on the canvas or from the palette: edits by key wait for it to end.
     var isGestureActive: Bool { dragMode != nil || paletteDrag != nil }
@@ -176,8 +198,8 @@ public final class FlowDraft {
         guard !isGestureActive else { return }
         commitNoteEdit()
         guard let previous = undoStack.popLast() else { return }
-        redoStack.append(flow)
-        flow = previous
+        redoStack.append(fullFlow)
+        fullFlow = previous
         lastEditName = nil
         dropStaleSelection()
     }
@@ -187,13 +209,14 @@ public final class FlowDraft {
         guard !isGestureActive else { return }
         commitNoteEdit()
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(flow)
-        flow = next
+        undoStack.append(fullFlow)
+        fullFlow = next
         lastEditName = nil
         dropStaleSelection()
     }
 
     func dropStaleSelection() {
+        dropStaleScope()
         let nodes = canvasSelection.nodes.filter { flow.node($0) != nil }
         if nodes != canvasSelection.nodes { canvasSelection.nodes = nodes }
         let notes = canvasSelection.notes.filter { id in flow.notes.contains { $0.id == id } }
@@ -233,6 +256,7 @@ public final class FlowDraft {
     /// Removes `ids` with every wire touching them, and the notes `noteIDs`, as one undo step named `name`, and drops
     /// them from the selection. The nodes inside a removed frame stay.
     private func removeNodes(_ ids: Set<NodeID>, notes noteIDs: Set<NoteID> = [], name: String) {
+        let ids = ids.subtracting([NodeID.newParameter])
         apply(name, coalescing: false) { flow in
             flow.nodes.removeAll { ids.contains($0.id) }
             flow.wires.removeAll { ids.contains($0.from) || ids.contains($0.to) }
@@ -276,13 +300,31 @@ public final class FlowDraft {
     /// already has one of that name. A wire from a node to itself, or an exact duplicate, is refused; with
     /// `allowParallel` false so is any second wire between the same pair.
     public func connect(from: NodeID, to: NodeID, input: String? = nil, allowParallel: Bool = true) {
-        guard from != to, flow.node(from) != nil, flow.node(to) != nil else { return }
+        let flow = self.flow
+        guard from != to, flow.node(from) != nil, flow.node(to) != nil, !to.isParameterNode else { return }
         if !allowParallel, flow.wires.contains(where: { $0.from == from && $0.to == to }) { return }
         let taken = Set(flow.inputs(of: to).map(\.input))
         var name = input ?? from.rawValue
         if input == nil {
+            var base = from.rawValue
+            var dedupe = true
+            if let parameter = from.parameterName {
+                base = parameter
+            } else if from == .newParameter {
+                // A new parameter is named after the first placeholder of the target nothing feeds yet.
+                let target = flow.node(to)
+                base = flow.inputNames(of: to).first { n in !taken.contains(n) && target?.inputs[n] == nil } ?? "input"
+            } else if let callee = flow.callee(of: to) {
+                // A call takes its inputs by the group's parameter names: the first one nothing feeds yet.
+                let target = flow.node(to)
+                guard let free = callee.parameters.map(\.name).first(where: { !taken.contains($0) && target?.inputs[$0] == nil })
+                else { return }
+                base = free
+                dedupe = false
+            }
+            name = base
             var n = 2
-            while taken.contains(name) { name = "\(from.rawValue)_\(n)"; n += 1 }
+            while dedupe, taken.contains(name) { name = "\(base)_\(n)"; n += 1 }
         }
         let wire = Wire(from: from, to: to, input: name)
         guard !flow.wires.contains(wire) else { return }
@@ -326,7 +368,7 @@ public final class FlowDraft {
     func primaryDragCancelled() {
         switch dragMode {
         case .move, .resize:
-            if let start = dragStartFlow, start != flow { flow = start }
+            if let start = dragStartFlow, start != fullFlow { fullFlow = start }
         case .box(_, let base, _):
             canvasSelection = base
         case .wire, nil:
@@ -359,7 +401,7 @@ public final class FlowDraft {
     /// Ends a node drag: one undo step from the flow at drag start, if anything moved.
     func finishMove() {
         defer { dragStartFlow = nil }
-        guard let start = dragStartFlow, start != flow else { return }
+        guard let start = dragStartFlow, start != fullFlow else { return }
         pushUndo(start)
         lastEditName = nil
     }
@@ -383,7 +425,7 @@ public final class FlowDraft {
     /// The draft shows what the file holds; its undo history is kept.
     func didSave(_ saved: Flow, at location: FlowLocation) {
         self.location = location
-        if saved != flow { flow = saved }
+        if saved != fullFlow { fullFlow = saved }
         lastSavedFlow = saved
     }
 }
@@ -407,12 +449,15 @@ public enum PaletteEntry: Hashable, Sendable {
     case node(PaletteKind)
     /// A note, which is not a node.
     case note
+    /// A call of a group of the flow, with the group's name.
+    case group(GroupID, String)
 
     /// The palette item's identifier suffix.
     public var idPrefix: String {
         switch self {
         case .node(let kind): kind.idPrefix
         case .note: "note"
+        case .group(let id, _): "group.\(id.rawValue)"
         }
     }
 
@@ -421,6 +466,7 @@ public enum PaletteEntry: Hashable, Sendable {
         switch self {
         case .node(let kind): kind.label
         case .note: "Note"
+        case .group(_, let name): name
         }
     }
 

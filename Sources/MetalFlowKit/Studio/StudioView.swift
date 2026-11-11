@@ -34,6 +34,10 @@ struct StudioBody: Component {
         VStack(spacing: 0) {
             StudioToolbar(model: model, draft: draft)
             Divider()
+            if !draft.scope.isEmpty {
+                GroupBreadcrumb(draft: draft)
+                Divider()
+            }
             if let proposal = draft.proposal {
                 ProposalBanner(model: model, draft: draft, proposal: proposal)
                 Divider()
@@ -78,7 +82,7 @@ struct StudioBody: Component {
 extension StudioBody {
     /// Why the flow cannot run: it does not validate, or it validates but cannot be launched from where it is.
     static func problem(_ draft: FlowDraft, launchError: String?) -> String? {
-        if case .failure(let error) = draft.validation { return draft.flow.message(for: error) }
+        if case .failure(let error) = draft.validation { return draft.fullFlow.message(for: error) }
         return launchError
     }
 }
@@ -117,8 +121,8 @@ struct StudioToolbar: Component {
         let valid = model.draftIsValid
         HStack(spacing: Spacing.md) {
             TextField("Flow name", text: Binding(
-                get: { draft.flow.name },
-                set: { value in draft.edit("name") { $0.name = value } }))
+                get: { draft.fullFlow.name },
+                set: { value in draft.apply("name", coalescing: true, whole: true) { $0.name = value } }))
                 .frame(width: Pixels(240))
                 .accessibilityIdentifier("studio.name")
             Text(verbatim: Self.fileText(draft)).font(size: 12).foregroundColor(Palette.muted)
@@ -218,7 +222,7 @@ struct ProposalBanner: Component {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: AppModel.proposalHeadline(proposal)).font(size: 13).foregroundColor(Palette.text)
                     .accessibilityIdentifier("studio.proposal.banner")
-                if let warning = AppModel.proposalWarning(for: draft.flow) {
+                if let warning = AppModel.proposalWarning(for: draft.fullFlow) {
                     Text(verbatim: warning).font(size: 12).foregroundColor(Palette.warn)
                         .accessibilityIdentifier("studio.proposal.warning")
                 }
@@ -235,5 +239,38 @@ struct ProposalBanner: Component {
         .padding(insets(top: 8, right: 14, bottom: 8, left: 14))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Palette.accent.opacity(0.12))
+    }
+}
+
+/// Where an open group sits: the flow's name, then each group down to the one being edited, whose name is a field.
+/// Clicking a name above goes back up to it.
+struct GroupBreadcrumb: Component {
+    let draft: FlowDraft
+
+    var content: some ElementGroup {
+        let draft = draft
+        HStack(spacing: Spacing.sm) {
+            Button(draft.fullFlow.name) { draft.closeScope(toDepth: 0) }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("breadcrumb.root")
+            ForEach(Array(draft.scope.dropLast().enumerated()), id: \.offset) { index, id in
+                Text(verbatim: "\u{203A}").font(size: 13).foregroundColor(Palette.muted)
+                Button(draft.fullFlow.group(id)?.name ?? id.rawValue) { draft.closeScope(toDepth: index + 1) }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("breadcrumb.\(index + 1)")
+            }
+            Text(verbatim: "\u{203A}").font(size: 13).foregroundColor(Palette.muted)
+            TextField("Group name", text: Binding(
+                get: { draft.currentGroup?.name ?? "" },
+                set: { value in draft.edit("groupName") { $0.name = value } }))
+                .frame(width: Pixels(220))
+                .accessibilityIdentifier("breadcrumb.group")
+            Text(verbatim: "Esc goes back up").font(size: 12).foregroundColor(Palette.muted)
+            Spacer()
+        }
+        .padding(insets(top: 6, right: 14, bottom: 6, left: 14))
+        .background(Palette.chrome)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("breadcrumb")
     }
 }
