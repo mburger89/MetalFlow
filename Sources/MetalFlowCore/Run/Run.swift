@@ -123,6 +123,8 @@ public struct NodeRun: Codable, Hashable, Sendable {
     /// The message of a follow-up whose work is not committed yet. It labels that commit; it survives a failed turn and
     /// Retry, and is cleared once the commit has succeeded (a step outside the candidates: when the turn finishes).
     public var followUpMessage: String?
+    /// How many automatic replies an unattended run has sent this node. Not written when 0.
+    public var autoReplies: Int = 0
     /// Creates a node run with defaults (waiting, empty log).
     public init(
         state: NodeState = .waiting, output: String? = nil, sessionID: String? = nil,
@@ -145,7 +147,7 @@ public struct NodeRun: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case state, output, sessionID, log, pendingReply, extraAllowedTools, costUSD, startedAt, endedAt, fixAttemptsUsed, pendingFix
-        case replyInFlight, followUpBase, ranInSession, followUpMessage
+        case replyInFlight, followUpBase, ranInSession, followUpMessage, autoReplies
     }
 
     /// Encodes a node run; `ranInSession` is left out while nil.
@@ -166,6 +168,7 @@ public struct NodeRun: Codable, Hashable, Sendable {
         try c.encodeIfPresent(followUpBase, forKey: .followUpBase)
         try c.encodeIfPresent(ranInSession, forKey: .ranInSession)
         try c.encodeIfPresent(followUpMessage, forKey: .followUpMessage)
+        if autoReplies != 0 { try c.encode(autoReplies, forKey: .autoReplies) }
     }
 
     /// Decodes a node run; runs saved before fix attempts existed have no `fixAttemptsUsed` and mean 0.
@@ -186,6 +189,7 @@ public struct NodeRun: Codable, Hashable, Sendable {
         followUpBase = try c.decodeIfPresent(FollowUpBase.self, forKey: .followUpBase)
         ranInSession = try c.decodeIfPresent(String.self, forKey: .ranInSession)
         followUpMessage = try c.decodeIfPresent(String.self, forKey: .followUpMessage)
+        autoReplies = try c.decodeIfPresent(Int.self, forKey: .autoReplies) ?? 0
     }
 
     /// Appends a log line, keeping only the last 50.
@@ -330,6 +334,8 @@ public struct Run: Identifiable, Codable, Equatable, Sendable {
     public var followedUp: Bool = false
     /// The step a follow-up is working on while the pick waited for the user; if it fails, the pick is offered again.
     public var pickToRestore: NodeKey?
+    /// What to do when a node needs a person; nil means a person is watching (the node waits). Runs saved earlier have none.
+    public var unattended: UnattendedPolicy?
 
     /// Creates a run.
     public init(
@@ -337,8 +343,9 @@ public struct Run: Identifiable, Codable, Equatable, Sendable {
         branch: String, worktree: URL, inputs: [String: String] = [:], createdAt: Date = Date(),
         status: RunStatus = .running, nodes: [NodeKey: NodeRun] = [:], lanes: [Lane] = [],
         recommendation: LaneID? = nil, keptBranches: [String] = [], revision: Int = 0, flowFile: URL? = nil,
-        pickedLane: LaneID? = nil
+        pickedLane: LaneID? = nil, unattended: UnattendedPolicy? = nil
     ) {
+        self.unattended = unattended
         self.id = id
         self.flow = flow
         self.title = title
@@ -422,7 +429,7 @@ public struct Run: Identifiable, Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, flow, title, repo, baseBranch, branch, worktree, inputs, createdAt
-        case status, nodes, lanes, recommendation, keptBranches, revision, flowFile, pickedLane, followedUp, pickToRestore
+        case status, nodes, lanes, recommendation, keptBranches, revision, flowFile, pickedLane, followedUp, pickToRestore, unattended
     }
 
     /// Decodes a run; `nodes` is a JSON object keyed by `NodeKey.description`.
@@ -446,6 +453,7 @@ public struct Run: Identifiable, Codable, Equatable, Sendable {
         flowFile = try c.decodeIfPresent(URL.self, forKey: .flowFile)
         followedUp = try c.decodeIfPresent(Bool.self, forKey: .followedUp) ?? false
         pickToRestore = try c.decodeIfPresent(NodeKey.self, forKey: .pickToRestore)
+        unattended = try c.decodeIfPresent(UnattendedPolicy.self, forKey: .unattended)
         let raw = try c.decode([String: NodeRun].self, forKey: .nodes)
         var parsed: [NodeKey: NodeRun] = [:]
         for (k, v) in raw {
@@ -479,6 +487,7 @@ public struct Run: Identifiable, Codable, Equatable, Sendable {
         try c.encodeIfPresent(pickedLane, forKey: .pickedLane)
         if followedUp { try c.encode(true, forKey: .followedUp) }
         try c.encodeIfPresent(pickToRestore, forKey: .pickToRestore)
+        try c.encodeIfPresent(unattended, forKey: .unattended)
         var raw: [String: NodeRun] = [:]
         for (k, v) in nodes { raw[k.description] = v }
         try c.encode(raw, forKey: .nodes)

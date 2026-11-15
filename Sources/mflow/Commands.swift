@@ -8,7 +8,7 @@ usage: mflow <command> [options]
 commands:
   init-flow [--repo DIR] [--force]                write .flows/fix-issue.flow (--force replaces an existing one)
   launch [VALUE] [--flow FILE|NAME] [--repo DIR] [--set name=value]...
-                                                  start a run and follow it
+         [--unattended park|auto|fail]          start a run and follow it
   list                                            id  status  title, newest first ("running in another mflow" if locked)
   show <id>                                       nodes, needs-you items, lanes, recommendation
   answer <id> <nodeKey> [--] <reply...> [--allow Tool]
@@ -35,8 +35,13 @@ known-repo flows. Without --flow, <repo>/.flows/fix-issue.flow is used if it exi
 --repo fills a flow whose repo is asked at launch; with no --repo the git top-level of the current directory is
 used. A flow bound to one repo (this repo or fixed) refuses a different --repo ("this flow always runs on <path>").
 --repo defaults to the git top-level of the current directory. Set METALFLOW_HOME to use another run store.
+--unattended says what a run does when a node needs a person and nobody is watching: park keeps the run waiting
+(state saved; exit 75), auto answers an agent's question itself (at most twice per node, then the node fails) and
+picks the recommended candidate (failing the pick when none is recommended or every gate failed), fail fails the
+node that would wait. The policy stays with the run for answer, resume, pick and follow-up. Without it a run that
+needs you exits 0.
 Exit codes: 0 ok / needs you / completed / merged / pull request opened, 1 failed / cancelled / not merged /
-pull request not opened, 64 usage error.
+pull request not opened, 64 usage error, 75 an --unattended run is waiting for a person (parked), 130 cancelled.
 """
 
 struct UsageError: Error { var message: String }
@@ -49,6 +54,7 @@ struct Arguments {
     var allow: [String] = []
     var force = false
     var sets: [(String, String)] = []
+    var unattended: UnattendedPolicy?
 }
 
 /// Splits `--repo`, `--flow`, `--force` and repeatable `--set` and `--allow` from positionals; they may appear anywhere.
@@ -65,12 +71,17 @@ func parseArguments(_ args: [String]) throws -> Arguments {
         case "--force":
             out.force = true
             i += 1
-        case "--repo", "--flow", "--allow", "--set":
+        case "--repo", "--flow", "--allow", "--set", "--unattended":
             guard i + 1 < args.count else { throw UsageError(message: "\(a) needs a value") }
             let v = args[i + 1]
             switch a {
             case "--repo": out.repo = v
             case "--flow": out.flow = v
+            case "--unattended":
+                guard let policy = UnattendedPolicy(rawValue: v) else {
+                    throw UsageError(message: "--unattended takes park, auto or fail, got '\(v)'")
+                }
+                out.unattended = policy
             case "--set":
                 do { out.sets.append(try LaunchArguments.parseSet(v)) } catch {
                     throw UsageError(message: "expected --set name=value, got '\(v)'")
@@ -90,7 +101,7 @@ func parseArguments(_ args: [String]) throws -> Arguments {
 /// Throws a usage error when `command` (which takes none) was given an option, so an option never silently drops or
 /// changes what the command sends. `--` ends options, so a message may start with `--`.
 func rejectOptions(_ a: Arguments, for command: String) throws {
-    if a.repo != nil || a.flow != nil || !a.allow.isEmpty || a.force || !a.sets.isEmpty {
+    if a.repo != nil || a.flow != nil || !a.allow.isEmpty || a.force || !a.sets.isEmpty || a.unattended != nil {
         throw UsageError(message: "\(command) takes no options (use -- before a message that starts with --)")
     }
 }
@@ -245,6 +256,7 @@ func reviewText(_ lane: Lane, in run: Run) -> String? {
 func runSummary(_ run: Run) -> [String] {
     var lines = ["\(run.id.rawValue)  \(statusText(run.status))  \(run.title)",
                  "  repo \(run.repo.path)  base \(run.baseBranch)  branch \(run.branch)"]
+    if let policy = run.unattended { lines.append("unattended: \(policy.rawValue)") }
     lines.append("nodes:")
     for (key, _) in run.nodes.sorted(by: { $0.key.description < $1.key.description }) {
         lines.append("  \(key) \(nodeText(key, in: run))")
@@ -391,11 +403,11 @@ func follow(engine: RunEngine, id: RunID, seed: Run?) async -> Int32 {
 
     if let run = await engine.run(id) {
         _ = report(run)
-        if run.status != .running { return await finish(engine, id, run, interrupted) }
+        if run.status != .running, !run.awaitsUnattendedAction { return await finish(engine, id, run, interrupted) }
     }
     for await run in engine.updates where run.id == id {
         guard report(run) else { continue }
-        if run.status != .running { return await finish(engine, id, run, interrupted) }
+        if run.status != .running, !run.awaitsUnattendedAction { return await finish(engine, id, run, interrupted) }
     }
     return 1
 }
@@ -423,7 +435,14 @@ private func finish(_ engine: RunEngine, _ id: RunID, _ run: Run, _ interrupted:
         for (key, item) in run.needsYou { print("needs you: \(key): \(needsYouText(item))") }
         if let r = run.recommendation { print("recommendation: \(r)") }
     }
+    return exitCode(for: run)
+}
+
+/// The exit code for a run that has settled: 1 failed or cancelled, 75 (parked, waiting for a person) when an
+/// unattended run needs you, else 0.
+func exitCode(for run: Run) -> Int32 {
     switch run.status {
+    case .needsYou where run.unattended != nil: return 75
     case .failed, .cancelled: return 1
     default: return 0
     }

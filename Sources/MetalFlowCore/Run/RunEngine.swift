@@ -99,6 +99,8 @@ public actor RunEngine {
     /// Runs suspended for quit: `mutate` ignores them until `resumeInterrupted` or `answer` clears the mark.
     var suspended: Set<RunID> = []
     var picking: Set<RunID> = []
+    /// Automatic picks of unattended runs, one per run, started after the pass that parked at the pick.
+    var unattendedPicks: [RunID: Task<Void, Never>] = [:]
     /// Run locks this engine holds: while a pass, pick, discard or branch is in progress for the run.
     var locks: [RunID: RunLock] = [:]
     /// Operations (discard, branch) that need the run lock but have no task of their own.
@@ -168,7 +170,8 @@ public actor RunEngine {
 
     /// Starts a run of `flow` and returns immediately; execution continues in the background.
     /// Fields with no value fall back to their default, then fail with `missingInput`.
-    public func launch(flow: Flow, location: FlowLocation, values: [String: String]) async throws -> RunID {
+    public func launch(flow: Flow, location: FlowLocation, values: [String: String],
+                       unattended: UnattendedPolicy? = nil) async throws -> RunID {
         // The one path: groups are expanded, then the result is validated; the run stores and works from the expansion.
         let prepared: PreparedFlow
         do { prepared = try flow.prepared() } catch { throw RunEngineError.launch(.invalid(error)) }
@@ -257,7 +260,7 @@ public actor RunEngine {
         try await git.addWorktree(repo: repo, path: worktree, newBranch: branch, from: base)
 
         var run = Run(id: id, flow: flow, title: title, repo: repo, baseBranch: base, branch: branch,
-                      worktree: worktree, inputs: inputs, flowFile: location.file)
+                      worktree: worktree, inputs: inputs, flowFile: location.file, unattended: unattended)
         for (key, node) in firstNodes { run.nodes[key] = node }
         runs[id] = run
         persist(run)
@@ -479,8 +482,15 @@ public actor RunEngine {
     private func finalize(_ id: RunID) {
         restorePick(id)
         guard let run = runs[id], run.status == .running, !rerunRequested.contains(id) else { return }
+        // An unattended run settles what waits for a person here, in the one place a pass ends: the node states are
+        // changed before the status is saved, and a rerun carries on as it does after a user's answer or a failure.
+        if applyUnattendedPolicy(id) {
+            rerunRequested.insert(id)
+            return
+        }
         if !run.needsYou.isEmpty || hasInterrupted(run) {
             mutate(id) { $0.status = .needsYou }
+            startUnattendedPick(id)
             return
         }
         // The last failed step in flow order names the failure, not whichever the dictionary lists first.
@@ -518,7 +528,13 @@ public actor RunEngine {
     }
 
     /// Suspends until the run's background execution (including a pass interrupted by `cancel`) has fully ended.
-    public func waitUntilSettled(_ id: RunID) async { await waitForPass(id) }
+    public func waitUntilSettled(_ id: RunID) async {
+        await waitForPass(id)
+        if let pick = unattendedPicks[id] {
+            await pick.value
+            await waitForPass(id)
+        }
+    }
 
     /// Waits for the run's current execution pass (including any requested rerun) to end.
     func waitForPass(_ id: RunID) async {

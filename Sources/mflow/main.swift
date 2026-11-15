@@ -45,7 +45,7 @@ func run() async -> Int32 {
                 flowArgument: args.flow, cwdRepo: cwdRepo, library: store.flowsDirectory, repos: store.knownRepos())
             let values = try launchValues(flow: flow, location: location, args: args, cwdRepo: cwdRepo, cwdError: cwdError)
             let id: RunID
-            do { id = try await engine.launch(flow: flow, location: location, values: values) } catch let e as RunEngineError {
+            do { id = try await engine.launch(flow: flow, location: location, values: values, unattended: args.unattended) } catch let e as RunEngineError {
                 if case .launch(let le) = e { throw CommandFailure(message: flow.message(for: le)) }
                 throw CommandFailure(message: e.localizedDescription)
             }
