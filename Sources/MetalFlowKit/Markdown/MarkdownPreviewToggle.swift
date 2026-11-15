@@ -12,6 +12,7 @@ public struct MarkdownPreviewToggle: Component {
             Text("Preview").accessibilityIdentifier("markdown.preview").tag(true)
         }
         .pickerStyle(.segmented)
+        .labelsHidden()
         .frame(width: Pixels(160))
     }
 }
