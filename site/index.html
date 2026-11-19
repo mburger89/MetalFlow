@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MetalFlow - repeatable flows of coding agents</title>
+<meta name="description" content="MetalFlow is a macOS app and command-line tool for building repeatable flows of coding agents as node graphs and running many of them at once.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="wrap top">
+  <a class="brand" href="./">MetalFlow</a>
+  <nav aria-label="Primary">
+    <a href="#what">What it does</a>
+    <a href="#nodes">Nodes</a>
+    <a href="#flows">Flows</a>
+    <a href="#get-started">Get started</a>
+    <a href="https://github.com/mburger89/MetalFlow">GitHub</a>
+  </nav>
+</header>
+
+<main>
+
+<section class="wrap hero">
+  <div class="hero-text">
+  <h1>Build a flow of coding agents once. Run it as many times as you like.</h1>
+  <p class="lede">MetalFlow is a macOS app and command-line tool. A flow is like a function: a graph of steps you define once and launch many times with different inputs. It can send one task to several agents, test each result, and ask you to pick the one to keep.</p>
+  <div class="btns">
+    <a class="btn" href="https://github.com/mburger89/MetalFlow">View on GitHub</a>
+    <a class="btn alt" href="#get-started">Build it</a>
+  </div>
+  <ul class="platforms" aria-label="Requirements at a glance">
+    <li>macOS 14+</li>
+    <li>Swift 6.4</li>
+    <li>Claude Code <small>or local models</small></li>
+  </ul>
+  </div>
+  <figure class="hero-shot">
+    <img src="img/metalflow.webp" width="1440" height="928" alt="MetalFlow's Flow Studio showing a flow of coding agents as a node graph.">
+    <figcaption>Flow Studio, the node canvas.</figcaption>
+  </figure>
+</section>
+
+<section class="wrap" id="what">
+  <h2>What it does</h2>
+  <p class="note"><strong>Experimental.</strong> Flow files and the command-line interface may still change.</p>
+  <ul class="cards three">
+    <li><h3>Flow Studio</h3><p>A node canvas for building flows and inspecting runs. Drag nodes from the palette or press Tab to search for one, select several, and add notes around them.</p></li>
+    <li><h3>Dashboard</h3><p>Every run in one place, showing what needs you, what is running and what has finished.</p></li>
+    <li><h3><code>mflow</code></h3><p>The same engine from the terminal: launch, list, answer, pick, resume. It can also serve MetalFlow to an MCP client with <code>mflow mcp</code>.</p></li>
+  </ul>
+  <p style="margin-top:1.5rem">Each agent works in its own git worktree, so candidates do not touch each other or your checkout. Flows you save are plain files, and a repo keeps its own in <code>.flows/</code>. Agents run through <a href="https://claude.com/claude-code">Claude Code</a>; a Prompt node can also name a local model served by Ollama or LM Studio. The app is built on <a href="https://mburger89.github.io/MetalUI/">MetalUI</a>.</p>
+</section>
+
+<section class="wrap" id="nodes">
+  <h2>Node types</h2>
+  <ul class="cards three">
+    <li><h3>Flow input</h3><p>A value given at launch, such as an issue number or a feature description.</p></li>
+    <li><h3>Repo</h3><p>The git repository the run works in. Runs happen in worktrees, never in your checkout.</p></li>
+    <li><h3>Prompt</h3><p>Runs an agent with an instruction. With two or more candidates it fans out, one lane per candidate.</p></li>
+    <li><h3>Shell</h3><p>Runs a shell command in the run's worktree. A non-zero exit does not fail the node.</p></li>
+    <li><h3>Gate</h3><p>A shell command that must succeed, such as the test suite. A failing candidate stays visible.</p></li>
+    <li><h3>Review</h3><p>An agent reads each candidate's diff and sends the writing agent back to fix problems.</p></li>
+    <li><h3>Judge</h3><p>Compares the candidates and recommends one. It never merges anything.</p></li>
+    <li><h3>You pick</h3><p>Pauses the run until you choose the winning candidate, then merges it.</p></li>
+    <li><h3>Open PR</h3><p>After you pick, pushes the branch and opens a pull request instead of merging locally.</p></li>
+    <li><h3>MCP Tool</h3><p>Calls one tool on another MCP server, with no agent in between.</p></li>
+    <li><h3>Group</h3><p>Calls a set of steps defined once in the flow, like a function.</p></li>
+  </ul>
+</section>
+
+<section class="wrap" id="flows">
+  <h2>Built-in flows</h2>
+  <ul class="cards">
+    <li><h3>Fix GitHub issue</h3><p>Takes an issue number or URL.</p></li>
+    <li><h3>Build a feature</h3><p>Takes a text description.</p></li>
+  </ul>
+</section>
+
+<section class="wrap" id="get-started">
+  <h2>Get started</h2>
+  <p>There is no packaged release yet; build it from source. MetalFlow depends on MetalUI by the path <code>../MetalUI</code>, so clone the two side by side.</p>
+  <div class="codebox"><pre data-copy><code>git clone https://github.com/mburger89/MetalUI.git
+git clone https://github.com/mburger89/MetalFlow.git
+cd MetalFlow
+scripts/bundle.sh
+open build/MetalFlow.app</code></pre></div>
+  <p class="small"><code>scripts/bundle.sh</code> builds an ad-hoc signed <code>build/MetalFlow.app</code>. To build only the command-line tool, run <code>swift build</code>.</p>
+
+  <h3>The command line</h3>
+  <p>Run these from inside the git repo you want the agents to work on, with <code>mflow</code> on your <code>PATH</code>, or use <code>swift run --package-path &lt;path to MetalFlow&gt; mflow</code> from there.</p>
+  <div class="codebox"><pre data-copy><code>mflow launch 12                                      # Fix GitHub issue on issue 12
+mflow launch --flow "Build a feature" "Add dark mode"
+mflow launch 12 --unattended park                    # no one watching: wait, exit 75
+mflow list
+mflow show &lt;id&gt;
+mflow pick &lt;id&gt; &lt;lane&gt;                               # keep a candidate</code></pre></div>
+  <p>The other commands are <code>init-flow</code>, <code>answer</code>, <code>follow-up</code>, <code>resume</code>, <code>discard</code>, <code>branch</code> and <code>mcp</code>. Run <code>mflow</code> with no arguments for every command and option.</p>
+  <p><code>--unattended</code> says what a run does when a node needs a person and nobody is watching. <code>park</code> keeps the run waiting with its state saved (exit 75). <code>auto</code> answers an agent's question itself, at most twice per node, and picks the recommended candidate. <code>fail</code> fails the node that would wait. A run only progresses while an <code>mflow</code> command is running, and Ctrl-C cancels it.</p>
+
+  <h3>Requirements</h3>
+  <ul>
+    <li>macOS 14 or later and Swift 6.4</li>
+    <li>MetalUI checked out next to this repo</li>
+    <li><code>git</code></li>
+    <li>The <a href="https://claude.com/claude-code"><code>claude</code> CLI</a>, signed in</li>
+    <li>The <a href="https://cli.github.com"><code>gh</code> CLI</a>, signed in, for flows that read issues or open pull requests</li>
+  </ul>
+  <p class="note">Runs use your Claude account, so they cost whatever those agents use. Agents can edit files in their worktrees and run the commands a node's tool list allows, so check a flow's settings before running it on a repo you care about.</p>
+</section>
+
+</main>
+
+<footer class="wrap foot">
+  <ul>
+    <li><a href="https://github.com/mburger89/MetalFlow">MetalFlow on GitHub</a></li>
+    <li><a href="https://github.com/mburger89/MetalFlow/blob/main/README.md">README</a></li>
+    <li><a href="https://mburger89.github.io/MetalUI/">MetalUI</a></li>
+  </ul>
+  <p>MetalFlow is experimental and released under the <a href="https://github.com/mburger89/MetalFlow/blob/main/LICENSE">MIT License</a>. This page loads no scripts from elsewhere and tracks nothing.</p>
+</footer>
+
+<script src="copy.js" defer></script>
+</body>
+</html>

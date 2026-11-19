@@ -9,6 +9,8 @@ each result, and ask you to pick the one to keep. MetalFlow is built on
 [MetalUI](https://github.com/mburger89/MetalUI) and runs agents through
 [Claude Code](https://claude.com/claude-code).
 
+Website: <https://mburger89.github.io/MetalFlow/>
+
 > **Status: experimental.** Flow files and the command-line interface may still change.
 
 ## What's in it
