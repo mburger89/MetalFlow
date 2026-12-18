@@ -179,8 +179,7 @@ import Testing
         try window.click(window.element(identifier: "node.plan"))
         try await window.runUntilIdle()
         let field = try window.element(identifier: "inspector.title")
-        window.click(at: ScreenPoint(x: field.frame.origin.x + field.frame.size.width - 4,
-                                     y: field.frame.origin.y + field.frame.size.height / 2))
+        window.click(at: field.clickPoint)
         window.hover(at: try center(window, "node.gate"))
         let nodes = draft.flow.nodes.count
         window.typeKey(.tab)

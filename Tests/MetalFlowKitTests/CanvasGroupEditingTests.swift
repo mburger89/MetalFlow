@@ -270,8 +270,7 @@ import Testing
         draft.editNode(second, "title") { $0.title = "Mine" }
         try await open(draft, window)
         let field = try window.element(identifier: "breadcrumb.group")
-        window.click(at: ScreenPoint(x: field.frame.origin.x + field.frame.size.width - 4,
-                                     y: field.frame.origin.y + field.frame.size.height / 2))
+        window.click(at: field.clickPoint)
         window.typeText("X")
         try await window.runUntilIdle()
         #expect(draft.currentGroup?.name == "Group 1X")

@@ -93,6 +93,8 @@ public final class AppModel {
     public var notice: Notice?
     /// What the user asked for while the draft has unsaved edits; the Save / Discard / Cancel alert is up.
     public internal(set) var pendingAction: PendingAction?
+    /// A button of the unsaved-edits or quit alert was pressed and the alert's dismissal has not been heard yet.
+    var alertWasAnswered = false
     /// The flow the user asked to open while the draft has unsaved edits, if that is what is pending (tests).
     var pendingOpen: URL? {
         if case .open(let url) = pendingAction { return url }

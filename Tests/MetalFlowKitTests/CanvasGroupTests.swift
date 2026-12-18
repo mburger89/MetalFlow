@@ -169,8 +169,7 @@ import Testing
     @Test func commandGDoesNothingWhileATextFieldHasFocus() async throws {
         let (_, _, draft, window) = try await fixture()
         let field = try window.element(identifier: "studio.name")
-        window.click(at: ScreenPoint(x: field.frame.origin.x + field.frame.size.width - 4,
-                                     y: field.frame.origin.y + field.frame.size.height / 2))
+        window.click(at: field.clickPoint)
         draft.canvasSelection = CanvasSelection(nodes: ["a", "b"])
         window.hover(at: try center(window, "node.issue"))
         window.typeKey("g", modifierFlags: .command)

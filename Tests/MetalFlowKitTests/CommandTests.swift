@@ -521,6 +521,53 @@ import Testing
         #expect(await client.calls.filter { $0 == "suspend" }.count == 1)
     }
 
+    /// A button's action and the alert's dismissal can reach the model in either order; either way the quit the
+    /// button started must go on.
+    @Test func discardThenDismissKeepsQuit() async throws {
+        let (model, _, window, _) = try await dirtyFixture(runs: [makeRun("a", status: .running)])
+        _ = window.testApp.platform.simulateTerminateRequest()
+        try await window.runUntilIdle()
+        #expect(model.pendingAction == .quit)
+        model.alertAnswered()
+        await model.resolvePending(.quit, .discard)
+        model.alertDismissed()
+        #expect(model.quitPending, "the follow-up quit alert stays")
+        #expect(window.testApp.platform.terminateReplies.isEmpty)
+    }
+
+    @Test func dismissThenDiscardKeepsQuit() async throws {
+        let (model, _, window, _) = try await dirtyFixture(runs: [makeRun("a", status: .running)])
+        _ = window.testApp.platform.simulateTerminateRequest()
+        try await window.runUntilIdle()
+        model.alertAnswered()
+        model.alertDismissed()
+        await model.resolvePending(.quit, .discard)
+        #expect(model.quitPending)
+        #expect(window.testApp.platform.terminateReplies.isEmpty)
+    }
+
+    @Test func plainDismissalStillCancelsTheQuit() async throws {
+        let (model, _, window, _) = try await dirtyFixture(runs: [makeRun("a", status: .running)])
+        _ = window.testApp.platform.simulateTerminateRequest()
+        try await window.runUntilIdle()
+        model.alertDismissed()
+        #expect(model.pendingAction == nil)
+        #expect(window.testApp.platform.terminateReplies == [false])
+    }
+
+    @Test func anAnswerCountsForOneDismissalOnly() async throws {
+        let (model, _, window, _) = try await dirtyFixture(runs: [makeRun("a", status: .running)])
+        _ = window.testApp.platform.simulateTerminateRequest()
+        try await window.runUntilIdle()
+        model.alertAnswered()
+        await model.resolvePending(.quit, .discard)
+        model.alertDismissed()
+        #expect(model.quitPending)
+        model.alertDismissed()
+        #expect(!model.quitPending, "dismissing the follow-up alert with no button cancels the quit")
+        #expect(window.testApp.platform.terminateReplies == [false])
+    }
+
     @Test func closingTheWindowWithRunningRunAsksAndSuspends() async throws {
         let (model, client, window) = try await fixture(runs: [makeRun("a", status: .running)])
         #expect(window.requestClose() == false, "held while the alert is up")

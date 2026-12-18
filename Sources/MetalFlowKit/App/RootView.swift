@@ -28,28 +28,34 @@ public struct RootView: Component {
         }
         .fileDialogConfirmationLabel("Add Repository")
         .fileDialogMessage(model.addRepoRequest?.dialogMessage ?? "")
-        // Escape presses the `.cancel` button below. A dismissal that presses no button lands in `set`, which hears it
-        // before any button action: `alertDismissed` looks after the buttons have run.
+        // Escape presses the `.cancel` button below. Every button reports itself with `alertAnswered`, so the dismissal
+        // that follows (`set`, before or after the button's action: the order is not relied on) is told apart from one
+        // that pressed no button, which counts as Cancel.
         .alert("Save changes to this flow?", isPresented: Binding(
             get: { model.pendingAction != nil },
             set: { shown in if !shown { Task { model.alertDismissed() } } })) {
             let target = model.pendingAction
-            // Save and Discard take the pending action at once, so the dismissal check sees it answered.
             Button("Save") {
+                model.alertAnswered()
                 if let target { model.pendingAction = nil; Task { await model.resolvePending(target, .save) } }
             }
             Button("Discard", role: .destructive) {
+                model.alertAnswered()
                 if let target { model.pendingAction = nil; Task { await model.resolvePending(target, .discard) } }
             }
-            Button("Cancel", role: .cancel) { model.cancelPending() }
+            Button("Cancel", role: .cancel) { model.alertAnswered(); model.cancelPending() }
         } message: {
             Text("The open flow has unsaved edits.")
         }
         .alert("Quit MetalFlow?", isPresented: Binding(
             get: { model.quitPending },
             set: { shown in if !shown { Task { model.alertDismissed() } } })) {
-            Button("Quit", role: .destructive) { model.quitPending = false; Task { await model.confirmQuit() } }
-            Button("Cancel", role: .cancel) { model.cancelQuit() }
+            Button("Quit", role: .destructive) {
+                model.alertAnswered()
+                model.quitPending = false
+                Task { await model.confirmQuit() }
+            }
+            Button("Cancel", role: .cancel) { model.alertAnswered(); model.cancelQuit() }
         } message: {
             Text(verbatim: model.quitMessage)
         }

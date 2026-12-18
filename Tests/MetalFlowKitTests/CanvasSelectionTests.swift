@@ -277,8 +277,7 @@ import Testing
         let (_, draft, window) = try await fixture()
         try await click("node.plan", in: window)
         let field = try window.element(identifier: "inspector.title")
-        window.click(at: ScreenPoint(x: field.frame.origin.x + field.frame.size.width - 4,
-                                     y: field.frame.origin.y + field.frame.size.height / 2))
+        window.click(at: field.clickPoint)
         window.typeText("x")
         window.hover(at: try center(window, "node.gate"))
         let flowBefore = draft.flow

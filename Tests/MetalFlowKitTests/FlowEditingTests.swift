@@ -223,8 +223,7 @@ struct KindMismatch: Error {}
         let draft = try #require(model.draft)
         try await press("node.plan", in: window)
         let field = try window.element(identifier: "inspector.title")
-        window.click(at: ScreenPoint(x: field.frame.origin.x + field.frame.size.width - 4,
-                                         y: field.frame.origin.y + field.frame.size.height / 2))
+        window.click(at: field.clickPoint)
         window.typeText("x")
         try await window.runUntilIdle()
         #expect(try node(draft, "plan").title == "Planx")
@@ -268,8 +267,7 @@ struct KindMismatch: Error {}
         let draft = try #require(model.draft)
         try await press("node.plan", in: window)
         let field = try window.element(identifier: "inspector.title")
-        window.click(at: ScreenPoint(x: field.frame.origin.x + field.frame.size.width - 4,
-                                         y: field.frame.origin.y + field.frame.size.height / 2))
+        window.click(at: field.clickPoint)
         window.typeText("abc")
         try await window.runUntilIdle()
         #expect(try node(draft, "plan").title == "Planabc")
@@ -407,8 +405,7 @@ struct KindMismatch: Error {}
         try await scrollInspectorToEnd(window)
         let field = try window.element(identifier: "inspector.wire.issue.issue")
         _ = try window.element(identifier: "inspector.wire.repo.repo")
-        window.click(at: ScreenPoint(x: field.frame.origin.x + field.frame.size.width - 4,
-                                         y: field.frame.origin.y + field.frame.size.height / 2))
+        window.click(at: field.clickPoint)
         window.typeText("2")
         try await window.runUntilIdle()
         #expect(draft.flow.wires.contains(Wire(from: "issue", to: "plan", input: "issue2")))
@@ -596,8 +593,7 @@ struct KindMismatch: Error {}
 
     func typeAtEnd(_ window: TestWindow, _ id: String, _ text: String) throws {
         let field = try window.element(identifier: id)
-        window.click(at: ScreenPoint(x: field.frame.origin.x + field.frame.size.width - 4,
-                                     y: field.frame.origin.y + field.frame.size.height / 2))
+        window.click(at: field.clickPoint)
         window.typeText(text)
     }
 

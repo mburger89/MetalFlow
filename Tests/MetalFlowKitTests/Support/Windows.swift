@@ -1,4 +1,6 @@
-import MetalFlowKit
+import Foundation
+import MetalFlowCore
+@testable import MetalFlowKit
 import MetalUI
 import MetalUITesting
 import Testing
@@ -20,4 +22,12 @@ func settled(_ window: TestWindow) -> TestWindow {
     window.tick()
     window.tick()
     return window
+}
+
+extension TestElement {
+    /// Where to click a text field to focus it near its text end: inside it, clear of the trailing scroller gutter,
+    /// which pages the scroller instead of reaching the field.
+    var clickPoint: ScreenPoint {
+        ScreenPoint(x: frame.origin.x + frame.size.width - 24, y: frame.origin.y + frame.size.height / 2)
+    }
 }

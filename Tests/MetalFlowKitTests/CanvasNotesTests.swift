@@ -117,8 +117,7 @@ import Testing
     @Test func nInAFocusedFieldTypes() async throws {
         let (_, draft, window) = try await fixture()
         let field = try window.element(identifier: "studio.name")
-        window.click(at: ScreenPoint(x: field.frame.origin.x + field.frame.size.width - 4,
-                                     y: field.frame.origin.y + field.frame.size.height / 2))
+        window.click(at: field.clickPoint)
         window.hover(at: try center(window, "node.gate"))
         window.typeText("n")
         try await window.runUntilIdle()

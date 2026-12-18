@@ -110,9 +110,18 @@ extension AppModel {
         abandon(action)
     }
 
-    /// An unsaved-edits or quit alert went away. When no button answered it (it was dismissed some other way), it
-    /// counts as Cancel, so no request is left unanswered.
+    /// A button of the unsaved-edits or quit alert was pressed. The alert's dismissal that follows (it reaches the model
+    /// before or after the button's action, depending on the framework) then counts as the answer, not as a
+    /// cancellation.
+    func alertAnswered() { alertWasAnswered = true }
+
+    /// An unsaved-edits or quit alert went away. When a button answered it, that answer stands; when none did (it was
+    /// dismissed some other way), it counts as Cancel, so no request is left unanswered.
     func alertDismissed() {
+        if alertWasAnswered {
+            alertWasAnswered = false
+            return
+        }
         cancelPending()
         if quitPending { cancelQuit() }
     }

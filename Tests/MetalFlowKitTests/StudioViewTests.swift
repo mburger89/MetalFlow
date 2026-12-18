@@ -87,8 +87,7 @@ import Testing
         try await showStudio(model, window)
         let draft = try #require(model.draft)
         let field = try window.element(identifier: "studio.name")
-        window.click(at: ScreenPoint(x: field.frame.origin.x + field.frame.size.width - 4,
-                                     y: field.frame.origin.y + field.frame.size.height / 2))
+        window.click(at: field.clickPoint)
         window.typeText("!")
         try await window.runUntilIdle()
         #expect(draft.flow.name == "Fix GitHub issue!")
