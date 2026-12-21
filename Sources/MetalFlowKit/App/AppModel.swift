@@ -92,7 +92,10 @@ public final class AppModel {
     /// The banner, if any.
     public var notice: Notice?
     /// What the user asked for while the draft has unsaved edits; the Save / Discard / Cancel alert is up.
-    public internal(set) var pendingAction: PendingAction?
+    public internal(set) var pendingAction: PendingAction? {
+        // A new alert starts with no button pressed.
+        didSet { if pendingAction != nil { alertWasAnswered = false } }
+    }
     /// A button of the unsaved-edits or quit alert was pressed and the alert's dismissal has not been heard yet.
     var alertWasAnswered = false
     /// The flow the user asked to open while the draft has unsaved edits, if that is what is pending (tests).
@@ -103,7 +106,9 @@ public final class AppModel {
     /// True while the Open Flow panel is showing.
     public internal(set) var isOpenFlowVisible = false
     /// True while the "runs are still running" quit alert is up.
-    public internal(set) var quitPending = false
+    public internal(set) var quitPending = false {
+        didSet { if quitPending { alertWasAnswered = false } }
+    }
     /// Set by ⌘L; the launch bar's issue field takes focus and clears it.
     public var launchFocusRequested = false
     /// Brings the window forward. Called only in response to a notification click; the app sets it.

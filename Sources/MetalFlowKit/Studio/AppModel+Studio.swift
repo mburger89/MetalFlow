@@ -87,6 +87,9 @@ extension AppModel {
     /// Resolves `action`, which was pending behind the unsaved-edits alert. For a quit: Save or Discard go on to the
     /// running-runs step; Cancel, and a Save that fails, cancel the quit.
     public func resolvePending(_ action: PendingAction, _ choice: PendingOpenChoice) async {
+        // The answer's dismissal may still be on its way; a quit alert raised below must not clear its claim on it.
+        let answered = alertWasAnswered
+        defer { if answered { alertWasAnswered = true } }
         pendingAction = nil
         switch choice {
         case .cancel:
@@ -110,9 +113,9 @@ extension AppModel {
         abandon(action)
     }
 
-    /// A button of the unsaved-edits or quit alert was pressed. The alert's dismissal that follows (it reaches the model
-    /// before or after the button's action, depending on the framework) then counts as the answer, not as a
-    /// cancellation.
+    /// A button of the unsaved-edits or quit alert was pressed. The alert's dismissal that follows then counts as the
+    /// answer, not as a cancellation. This relies on the button's action running before the dismissal reaches the
+    /// model; presenting a new alert clears the flag, so a stale one never swallows a later dismissal.
     func alertAnswered() { alertWasAnswered = true }
 
     /// An unsaved-edits or quit alert went away. When a button answered it, that answer stands; when none did (it was

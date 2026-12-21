@@ -535,6 +535,19 @@ import Testing
         #expect(window.testApp.platform.terminateReplies.isEmpty)
     }
 
+    @Test func staleAnswerFlagDoesNotSwallowNextDismissal() async throws {
+        let (model, _, window, _) = try await dirtyFixture(runs: [makeRun("a", status: .running)])
+        model.alertAnswered()   // a button was pressed and its dismissal never reached the model
+        model.pendingAction = .newFlow
+        model.alertDismissed()
+        #expect(model.pendingAction == nil, "the dismissal of the new alert counts as Cancel")
+        model.alertAnswered()
+        _ = window.testApp.platform.simulateTerminateRequest()
+        model.quitPending = true
+        model.alertDismissed()
+        #expect(!model.quitPending)
+    }
+
     @Test func dismissThenDiscardKeepsQuit() async throws {
         let (model, _, window, _) = try await dirtyFixture(runs: [makeRun("a", status: .running)])
         _ = window.testApp.platform.simulateTerminateRequest()
